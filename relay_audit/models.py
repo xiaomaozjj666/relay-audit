@@ -81,6 +81,7 @@ class ChatResult:
     request_sha256: str = ""
     response_sha256: str = ""
     finish_reason: str = ""
+    request_chars: int = 0  # 请求体字节数，用于识别 token 用量虚报
     _initialized: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
     _explicit_verdict: bool = dataclasses.field(
         default=False, init=False, repr=False, compare=False
@@ -222,6 +223,7 @@ class ScanConfig:
     no_html: bool = False
     config_file: str | None = None
     model_ids: list[str] | None = None  # 预获取的模型ID列表，避免重复请求
+    model_headers: dict[str, str] | None = None  # 预取模型列表时的响应头
     quiet: bool = False
     smoke: bool = False  # 冒烟模式：只跑确定性核心探针
     bundle_output: str | None = None  # 证据包输出路径

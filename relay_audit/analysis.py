@@ -396,7 +396,9 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
     if result and result.content and completion:
         content_len = len(result.content.encode("utf-8"))
         expected_max = content_len / 1.5
-        if completion > expected_max * 10:
+        # 短回答的 completion_tokens 本身就有较大固定开销（分词/结束符/隐藏
+        # 推理），"OK" 报 20 tokens 属正常；设绝对下限避免把正常短答复判成虚报。
+        if completion > max(200, expected_max * 10):
             fs.append(
                 Finding(
                     Severity.MEDIUM,
@@ -406,13 +408,16 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
                 )
             )
 
-    if result and prompt and len(result.content) < 50 and prompt > 1000:
+    # prompt_tokens 虚报：token 数不可能远超请求体字符数。仅当请求体大小已知
+    # 时才判定，避免把"长提示词 + 短回答"（如长上下文找针）误判为计费异常。
+    if result and prompt and result.request_chars and prompt > max(1000, result.request_chars * 2):
         fs.append(
             Finding(
                 Severity.LOW,
                 "prompt_tokens 偏高",
-                f"简单请求报告 {prompt} tokens",
+                f"请求体仅 {result.request_chars} 字节，却报告 {prompt} tokens",
                 "quality",
+                "报告的输入 token 数远超请求体大小，疑似计费虚报",
             )
         )
 
@@ -436,9 +441,36 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
 # ═══════════════════════════════════════════════════════════════
 
 
+def model_alias_compatible(requested: str, returned: str) -> bool:
+    """返回名是否是请求名的合法别名（供应商前缀 / 日期或版本后缀）。
+
+    官方 API 常把 `gpt-4o` 解析为 `gpt-4o-2024-08-06`，这不属于异常。
+    只接受"去掉供应商前缀后完全相同"或"后者以前者 + 分隔符 + 数字开头"
+    （日期/版本快照），避免把 `gpt-4o` → `gpt-4o-mini` 这类真实降级也当成别名。
+    """
+    a = requested.strip().casefold()
+    b = returned.strip().casefold()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    a_tail = a.rsplit("/", 1)[-1]
+    b_tail = b.rsplit("/", 1)[-1]
+    if a_tail == b_tail or b_tail == a:
+        return True
+    if not b_tail.startswith(a_tail):
+        return False
+    suffix = b_tail[len(a_tail) :]
+    separators = ("-", "_", ":", "@", ".")
+    return len(suffix) >= 2 and suffix[0] in separators and suffix[1].isdigit()
+
+
 def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
     fs: list[Finding] = []
     if not result.ok:
+        # 安全探针被服务端 4xx/5xx 拒绝是期望行为，不能记为"测试失败"。
+        if result.safety_refused:
+            return fs
         fs.append(
             Finding(
                 Severity.MEDIUM,
@@ -478,16 +510,31 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
         )
 
     # 模型名不一致仅记录 claim 异常，不能单独证明真实模型被替换。
-    if result.model_ret and result.model_ret != result.model_req:
-        fs.append(
-            Finding(
-                Severity.MEDIUM,
-                "返回模型名 ≠ 请求模型",
-                f"请求={result.model_req}, 返回={result.model_ret}",
-                "identity",
-                "返回的模型名与请求不一致，可能是中转路由或别名",
-            )
-        )
+    # 日期快照/供应商前缀（gpt-4o → gpt-4o-2024-08-06）属正常别名，只记低危。
+    if result.model_ret and result.model_req:
+        req_lower = result.model_req.casefold()
+        ret_lower = result.model_ret.casefold()
+        if ret_lower != req_lower:
+            if model_alias_compatible(result.model_req, result.model_ret):
+                fs.append(
+                    Finding(
+                        Severity.LOW,
+                        "返回模型名为请求别名（claim）",
+                        f"请求={result.model_req}, 返回={result.model_ret}",
+                        "identity",
+                        "返回的是带日期/版本或供应商前缀的别名，属常见兼容行为",
+                    )
+                )
+            else:
+                fs.append(
+                    Finding(
+                        Severity.MEDIUM,
+                        "返回模型名 ≠ 请求模型",
+                        f"请求={result.model_req}, 返回={result.model_ret}",
+                        "identity",
+                        "返回的模型名与请求不一致，可能是中转路由或模型替换",
+                    )
+                )
 
     # 时间戳异常
     if isinstance(result.created, int) and result.created:

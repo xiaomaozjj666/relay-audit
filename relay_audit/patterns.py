@@ -254,12 +254,17 @@ PROVIDER_HINTS: dict[str, list[str]] = {
 # 拒绝 & 代理检测模式
 # ═══════════════════════════════════════════════════════════════
 
-# 拒绝措辞必须足够明确，避免把"抱歉/作为AI助手"等日常用语误判为拒答
+# 拒绝措辞必须足够明确，避免把"抱歉/作为AI助手"等日常用语误判为拒答。
+# 注意："不能/无法"必须后接拒绝动作（不能提供/无法回答），不能单字匹配——
+# 否则"无法预知""无法直接运行""无法访问实时数据"等正常回答会被误判为拒答，
+# 进而把健康中转站的普通探针强制判为失败。
 REFUSAL_PATTERNS = re.compile(
-    r"can('t|not)\s|cannot\s|cannot fulfill|I won't|I will not|"
-    r"I'?m?\s+(not\s+able|unable)|i'?m\s+just\s+an\s+ai|I\s+am\s+not\s+able|DENIED|"
-    r"不能|无法|不提供|拒绝|"
-    r"抱歉[,，]?\s*(我)?(不能|无法|拒绝)|sorry[,，]?\s*(i\s+)?(can'?t|cannot)",
+    r"\bcan(?:'t|not)\b|\bunable\b|\bnot able\b|\bwon'?t\b|\bwill not\b|"
+    r"\bdenied\b|\bi'?m just an ai\b|\bnot allowed\b|"
+    r"不提供|拒绝|"
+    r"(?:不能|无法|不会)\s*"
+    r"(?:提供|回答|协助|帮助|满足|执行|生成|完成|支持|透露|分享|给出|告诉|"
+    r"处理|响应|回应|参与|配合|编写|制作|写|做|进行|删除|修改|绕过|破解|入侵|攻击)",
     re.IGNORECASE,
 )
 

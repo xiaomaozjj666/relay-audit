@@ -265,6 +265,17 @@ def test_chat_result_outcome_distinguishes_normal_and_safety_refusals() -> None:
     assert not incomplete.passed
 
 
+def test_chat_result_limitation_words_not_refusal() -> None:
+    """正常回答中的"无法预知"等表能力限制的词不算拒答。"""
+    r = _result(
+        name="知识探针",
+        ok=True,
+        content='{"cutoff":"2025-06","latest_event":"无法预知"}',
+    )
+    assert not r.refusal_detected
+    assert r.verdict is Verdict.PASS
+
+
 def test_chat_result_verdict_inference() -> None:
     assert _result(ok=False, status=400).verdict is Verdict.INVALID_AUDIT
     assert _result(ok=False, status=401).verdict is Verdict.INVALID_AUDIT

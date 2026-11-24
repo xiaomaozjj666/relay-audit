@@ -28,6 +28,20 @@ try:
 except ValueError:
     REPORT_TTL_DAYS = 7
 
+
+def _display_local_time(iso: str) -> str:
+    """把 UTC ISO 时间转成本机时区显示，避免报告时间无标注地差 8 小时。"""
+    if not iso:
+        return "-"
+    try:
+        parsed = dt.datetime.fromisoformat(iso)
+    except ValueError:
+        return iso[:19].replace("T", " ")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
+
+
 # ═══════════════════════════════════════════════════════════════
 # 通过率计算
 # ═══════════════════════════════════════════════════════════════
@@ -501,7 +515,7 @@ def generate_html(result: ScanResult) -> str:
     ok_count = len(ok_tests)
     pending_count = len(pending_tests)
 
-    sd = result.started_at[:19].replace("T", " ") if result.started_at else "-"
+    sd = _display_local_time(result.started_at)
     probe_html = f" · 探针套件 {esc(result.probe_suite)}" if result.probe_suite else ""
 
     return f"""<!DOCTYPE html>

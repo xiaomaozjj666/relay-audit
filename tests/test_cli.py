@@ -347,9 +347,9 @@ def test_execute_scan_no_key(monkeypatch) -> None:
 
 def test_execute_scan_no_models(monkeypatch, capsys) -> None:
     async def fake_fetch(*a, **k):
-        return []
+        return [], {}
 
-    monkeypatch.setattr(cli, "fetch_models", fake_fetch)
+    monkeypatch.setattr(cli, "fetch_models_with_headers", fake_fetch)
     monkeypatch.setattr(cli.os, "environ", {"RELAY_API_KEY": "sk"})
     cfg = ScanConfig(base_url="https://x")
     assert cli.execute_scan(cfg) == (5, "", None)
@@ -358,11 +358,12 @@ def test_execute_scan_no_models(monkeypatch, capsys) -> None:
 
 def test_execute_scan_full_flow(monkeypatch, capsys) -> None:
     async def fake_fetch(*a, **k):
-        return ["gpt-4o", "claude-3"]
+        return ["gpt-4o", "claude-3"], {"server": "nginx"}
 
     async def fake_run_scan(cfg):
         assert cfg.model == "claude-3"  # 自动选择（claude 优先于 gpt）
         assert cfg.model_ids == ["gpt-4o", "claude-3"]  # 预取避免重复请求
+        assert cfg.model_headers == {"server": "nginx"}  # 复用响应头分析
         return _scan_result(high=0)
 
     captured = {}
@@ -376,7 +377,7 @@ def test_execute_scan_full_flow(monkeypatch, capsys) -> None:
     def fake_open(url):
         captured["opened"] = url
 
-    monkeypatch.setattr(cli, "fetch_models", fake_fetch)
+    monkeypatch.setattr(cli, "fetch_models_with_headers", fake_fetch)
     monkeypatch.setattr(cli, "run_scan", fake_run_scan)
     monkeypatch.setattr("relay_audit.serve.persist_result", fake_persist)
     monkeypatch.setattr(cli, "save_report", fake_save)
@@ -1093,7 +1094,7 @@ def test_execute_scan_models_auth_error(monkeypatch, capsys) -> None:
     def auth_boom(*a, **k):
         raise cli.ModelsAuthError("HTTP 401")
 
-    monkeypatch.setattr(cli, "fetch_models", auth_boom)
+    monkeypatch.setattr(cli, "fetch_models_with_headers", auth_boom)
     monkeypatch.setattr(cli.os, "environ", {"RELAY_API_KEY": "sk-x"})
     config = cli.ScanConfig(base_url="https://x", model="")
     assert cli.execute_scan(config) == (14, "", None)

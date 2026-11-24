@@ -223,6 +223,7 @@ def _parse_chat_response(
     response: httpx.Response,
     lat: float,
     request_sha256: str = "",
+    request_chars: int = 0,
 ) -> ChatResult:
     """解析聊天响应；2xx 但无可用 choices 时证据不足而非通过。"""
     content = ""
@@ -279,6 +280,7 @@ def _parse_chat_response(
         request_sha256=request_sha256,
         response_sha256=hashlib.sha256(response.content).hexdigest(),
         finish_reason=finish_reason,
+        request_chars=request_chars,
     )
 
 
@@ -385,7 +387,7 @@ class ApiClient:
                         0,
                         oversize,
                     )
-                return _parse_chat_response(model, r.status_code, r, lat, request_sha256)
+                return _parse_chat_response(model, r.status_code, r, lat, request_sha256, len(data))
             except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
                 lat = time.perf_counter() - t0
                 # 超时不重试 — 中转站慢就是慢
@@ -422,7 +424,7 @@ class ApiClient:
                         oversize,
                     )
                 return _parse_chat_response(
-                    model, e.response.status_code, e.response, lat, request_sha256
+                    model, e.response.status_code, e.response, lat, request_sha256, len(data)
                 )
             except Exception as e:
                 lat = time.perf_counter() - t0
@@ -572,6 +574,7 @@ class ApiClient:
             request_sha256=request_sha256,
             response_sha256=response_hasher.hexdigest(),
             finish_reason=state.finish_reason,
+            request_chars=len(data),
         )
 
     async def list_models(self) -> tuple[int, list[dict], dict, float, dict[str, str]]:

@@ -196,6 +196,7 @@ def test_chat_retry_500_then_success() -> None:
     r = _run(_mk_client(handler).chat("m", [{"role": "user", "content": "hi"}]))
     assert r.ok and r.content == "ok"
     assert calls == 2
+    assert r.request_chars > 0
 
 
 def test_chat_500_exhausts_retries() -> None:
@@ -325,6 +326,7 @@ def test_chat_stream_success() -> None:
     assert r.created == 1700000000
     assert r.usage == {"total_tokens": 5}
     assert len(r.request_sha256) == 64
+    assert r.request_chars > 0
     assert r.response_sha256 == hashlib.sha256(body).hexdigest()
 
 

@@ -469,6 +469,16 @@ def test_reports_dir_creates_and_cleans(monkeypatch, tmp_path) -> None:
     assert not old.exists()
 
 
+def test_display_local_time() -> None:
+    assert reporter._display_local_time("") == "-"
+    assert reporter._display_local_time("not-a-time") == "not-a-time"
+    for iso in ("2026-07-11T10:00:00+00:00", "2026-07-11T10:00:00"):
+        out = reporter._display_local_time(iso)
+        date_part, time_part, offset = out.split()
+        assert len(date_part) == 10 and len(time_part) == 8
+        assert len(offset) == 5 and offset[0] in "+-"
+
+
 def test_clean_old_reports_errors(monkeypatch, tmp_path, capsys) -> None:
     monkeypatch.setattr(reporter.os, "listdir", lambda p: (_ for _ in ()).throw(PermissionError()))
     reporter._clean_old_reports(str(tmp_path), days=1)

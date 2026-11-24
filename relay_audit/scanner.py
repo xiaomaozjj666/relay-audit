@@ -17,10 +17,20 @@ from .analysis import (
     analyze_model_swap,
     analyze_models,
     analyze_stability,
+    model_alias_compatible,
 )
 from .client import ApiClient
 from .models import ChatResult, Finding, ModelInfo, ScanConfig, ScanResult, Severity, Verdict
 from .patterns import register_secret_keys, short
+
+
+def _extract_model_ids(raw: object) -> list[str]:
+    ids: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                ids.append(item["id"])
+    return ids
 
 
 async def fetch_models(base_url: str, api_key: str, timeout: int = 30) -> list[str]:
@@ -41,12 +51,22 @@ async def fetch_models_with_status(
         status, raw, _, _, _ = await client.list_models()
         if status in (401, 403):
             raise ModelsAuthError(f"HTTP {status}")
-        ids: list[str] = []
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict) and isinstance(item.get("id"), str):
-                    ids.append(item["id"])
-        return ids, status
+        return _extract_model_ids(raw), status
+
+
+async def fetch_models_with_headers(
+    base_url: str, api_key: str, timeout: int = 30
+) -> tuple[list[str], dict[str, str]]:
+    """获取模型列表及响应头。
+
+    CLI 预取模型后会把响应头交给 run_scan 复用，避免自动选模型路径
+    静默跳过响应头（代理/CDN）分析。
+    """
+    async with ApiClient(base_url, api_key, timeout) as client:
+        status, raw, _, _, headers = await client.list_models()
+        if status in (401, 403):
+            raise ModelsAuthError(f"HTTP {status}")
+        return _extract_model_ids(raw), headers
 
 
 # ── 测试提示集合 ────────────────────────────────────────────
@@ -224,7 +244,14 @@ async def run_scan(config: ScanConfig) -> ScanResult:
     def _progress(name: str, r: ChatResult) -> None:
         """单测完成即打印一行，让长扫描有实时反馈"""
         if not config.quiet:
-            mark = "✓" if r.ok else "✗"
+            # 进度符号跟随审计结论，而不是传输是否成功：
+            # 安全探针被 4xx 拒绝是“通过”，普通探针 200 拒答是“失败”。
+            if r.passed:
+                mark = "✓"
+            elif r.verdict in (Verdict.INCONCLUSIVE, Verdict.INVALID_AUDIT):
+                mark = "?"
+            else:
+                mark = "✗"
             print(f"    {mark} {name} ({r.latency_ms}ms)", flush=True)
 
     # 全局并发信号量：连接池上限 64，留余量给重试/降级
@@ -277,6 +304,8 @@ async def run_scan(config: ScanConfig) -> ScanResult:
             for mid in pre_fetched_ids:
                 models.append(ModelInfo(id=mid))
             findings.extend(analyze_models(models))
+            if config.model_headers:
+                findings.extend(analyze_headers(config.model_headers))
             ping = await _ping_task()
         else:
 
@@ -360,14 +389,23 @@ async def run_scan(config: ScanConfig) -> ScanResult:
         else:
             _log(f"   健康检查通过 ({ping.latency_ms}ms)")
             # model_ret 只是中继 claim；名称不一致不是已验证的模型替换。
-            if ping.model_ret and ping.model_ret != config.model and config.model:
+            if (
+                ping.model_ret
+                and config.model
+                and ping.model_ret.casefold() != config.model.casefold()
+            ):
+                alias = model_alias_compatible(config.model, ping.model_ret)
                 findings.append(
                     Finding(
-                        Severity.MEDIUM,
-                        "返回模型名与请求不一致（claim）",
+                        Severity.LOW if alias else Severity.MEDIUM,
+                        "返回模型名为请求别名（claim）"
+                        if alias
+                        else "返回模型名与请求不一致（claim）",
                         f"请求={config.model}, 自称={ping.model_ret}",
                         "identity",
-                        "仅记录名称差异；需行为探针或厂商参考数据进一步验证",
+                        "日期/版本/供应商前缀别名属常见兼容行为"
+                        if alias
+                        else "仅记录名称差异；需行为探针或厂商参考数据进一步验证",
                     )
                 )
 

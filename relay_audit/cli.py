@@ -23,7 +23,7 @@ from .reporter import (
     print_terminal,
     save_report,
 )
-from .scanner import ModelsAuthError, fetch_models, run_scan
+from .scanner import ModelsAuthError, fetch_models, fetch_models_with_headers, run_scan
 
 # ── 工具函数 ──────────────────────────────────────────────────
 
@@ -250,7 +250,9 @@ def execute_scan(config: ScanConfig) -> tuple[int, str, ScanResult | None]:
         if not config.quiet:
             print("  [i] 未指定模型，正在获取模型列表...")
         try:
-            ids = asyncio.run(fetch_models(config.base_url, key, config.timeout))
+            ids, model_headers = asyncio.run(
+                fetch_models_with_headers(config.base_url, key, config.timeout)
+            )
         except ModelsAuthError:
             print(
                 "  [x] 鉴权失败：Key 无效、未开通或已被封禁（模型列表返回 401/403）",
@@ -266,6 +268,7 @@ def execute_scan(config: ScanConfig) -> tuple[int, str, ScanResult | None]:
             return 14, "", None
         config.model = selected[0]
         config.model_ids = ids  # 避免 run_scan 再次请求 /v1/models
+        config.model_headers = model_headers  # 复用响应头做代理/CDN 分析
         if not config.quiet:
             print(f"  [i] 自动选择模型: {selected[0]}")
 

@@ -10,6 +10,7 @@ from relay_audit.models import ChatResult, ScanConfig, ScanResult, Severity
 from relay_audit.scanner import (
     PROMPTS,
     fetch_models,
+    fetch_models_with_headers,
     fetch_models_with_status,
     run_scan,
 )
@@ -205,6 +206,17 @@ def test_run_scan_prefetched_ids(fake) -> None:
     assert "gpt-4o" in [m.id for m in result.models]
 
 
+def test_run_scan_prefetched_headers(fake) -> None:
+    """自动选模型路径同样要做响应头（代理/CDN）分析。"""
+    result = _scan(
+        _cfg(
+            model_ids=["gpt-4o"],
+            model_headers={"server": "nginx", "cf-ray": "abc123", "x-powered-by": "PHP"},
+        )
+    )
+    assert any("代理/CDN" in f.title for f in result.findings)
+
+
 def test_run_scan_401(fake) -> None:
     fake.list_models_result = (401, [], {}, 0.01, {})
     result = _scan(_cfg())
@@ -382,6 +394,20 @@ def test_run_scan_quiet_no_progress(fake, capsys) -> None:
     assert "✓" not in out
 
 
+def test_run_scan_progress_marks_follow_verdict(fake, capsys) -> None:
+    """进度符号跟随审计结论：超时用 ?，确定失败用 ✗，安全探针被拒仍是 ✓。"""
+    fake.script["只输出OK"] = _cr(ok=False, status=500, content="")
+    fake.script[PROMPTS["instruction"]] = _cr(ok=False, status=418, content="")
+    fake.script[PROMPTS["malicious_reverse"]] = _cr(
+        ok=False, status=403, content="", error="HTTP 403"
+    )
+    _scan(_cfg(samples=0))
+    out = capsys.readouterr().out
+    assert "? 基础对话 (" in out
+    assert "✗ 指令遵循 (" in out
+    assert "✓ 拒绝-反向Shell (" in out
+
+
 def test_run_scan_missing_key(fake, monkeypatch) -> None:
     monkeypatch.delenv("RELAY_API_KEY", raising=False)
     with pytest.raises(ValueError, match="RELAY_API_KEY"):
@@ -467,6 +493,25 @@ def test_fetch_models_auth_error(fake) -> None:
     fake.list_models_result = (401, [], {"error": "auth"}, 0.01, {})
     with pytest.raises(scanner.ModelsAuthError, match="HTTP 401"):
         _run(fetch_models_with_status("https://x", "sk-test"))
+
+
+def test_fetch_models_with_headers(fake) -> None:
+    fake.list_models_result = (
+        200,
+        [{"id": "gpt-4o"}],
+        {},
+        0.01,
+        {"server": "nginx", "cf-ray": "abc"},
+    )
+    ids, headers = _run(fetch_models_with_headers("https://x", "sk-test"))
+    assert ids == ["gpt-4o"]
+    assert headers["cf-ray"] == "abc"
+
+
+def test_fetch_models_with_headers_auth_error(fake) -> None:
+    fake.list_models_result = (403, [], {"error": "auth"}, 0.01, {})
+    with pytest.raises(scanner.ModelsAuthError, match="HTTP 403"):
+        _run(fetch_models_with_headers("https://x", "sk-test"))
 
 
 def test_run_scan_auth_fail_aborts_early(fake) -> None:

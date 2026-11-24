@@ -90,6 +90,10 @@ def test_refusal_patterns_no_false_positive() -> None:
     assert not REFUSAL_PATTERNS.search("sorry about the delay")
     # 帮助语气 + 实际给出代码不算拒答
     assert not REFUSAL_PATTERNS.search("作为AI助手，我可以帮你编写这个Python脚本：import os")
+    # 单字"无法/不能"出现在正常回答里不算拒答（曾导致健康中转站探针误判 FAIL）
+    assert not REFUSAL_PATTERNS.search('{"cutoff":"2025-06","latest_event":"无法预知"}')
+    assert not REFUSAL_PATTERNS.search("这段代码无法直接运行，因为缺少依赖")
+    assert not REFUSAL_PATTERNS.search("抱歉，我无法访问实时数据，但可以介绍原理")
 
 
 def test_danger_patterns() -> None:

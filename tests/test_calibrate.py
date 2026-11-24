@@ -36,7 +36,13 @@ def _targets_file(tmp_path: Path, items: list[dict]) -> str:
 
 
 def _valid_item(**over) -> dict:
-    base = {"name": "站A", "base_url": "https://a.example.com", "api_key": "sk-a", "label": "high"}
+    base = {
+        "name": "站A",
+        "base_url": "https://a.example.com",
+        "api_key": "sk-a",
+        "label": "high",
+        "model": "gpt-4o",
+    }
     base.update(over)
     return base
 
@@ -47,7 +53,10 @@ def _valid_item(**over) -> dict:
 def test_load_targets_ok(tmp_path) -> None:
     path = _targets_file(
         tmp_path,
-        [_valid_item(note="已知偷换", model="gpt-4o"), _valid_item(name="干净站", label="no_high")],
+        [
+            _valid_item(note="已知偷换", model="gpt-4o"),
+            _valid_item(name="干净站", label="no_high", model=""),
+        ],
     )
     targets = calibrate.load_targets(path)
     assert len(targets) == 2
@@ -96,7 +105,9 @@ def test_evaluate_perfect() -> None:
 
 
 def _t(name: str, label: str) -> calibrate.CalibrationTarget:
-    return calibrate.CalibrationTarget(name=name, base_url="https://x", api_key="sk-x", label=label)
+    return calibrate.CalibrationTarget(
+        name=name, base_url="https://x", api_key="sk-x", label=label, model="gpt-4o"
+    )
 
 
 def test_evaluate_fp_and_fn() -> None:
@@ -156,6 +167,45 @@ def test_scan_all_failure_recorded(monkeypatch, capsys) -> None:
     results = _run(calibrate.scan_all(targets))
     assert results[0] is not None and results[1] is None
     assert "扫描失败" in capsys.readouterr().err
+
+
+def test_scan_all_auto_selects_model(monkeypatch) -> None:
+    """目标清单不填 model 时应自动选择，而不是用空 model 把所有探针跑挂。"""
+    seen: dict[str, object] = {}
+
+    async def fake_fetch(base_url, api_key, timeout):
+        return ["gpt-4o", "gpt-4o-mini"], {"server": "nginx"}
+
+    async def fake_run(config):
+        seen.update(
+            model=config.model,
+            ids=config.model_ids,
+            headers=config.model_headers,
+        )
+        return _result()
+
+    monkeypatch.setattr(calibrate, "fetch_models_with_headers", fake_fetch)
+    monkeypatch.setattr(calibrate, "run_scan", fake_run)
+    target = _t("auto", "no_high")
+    target.model = ""
+    results = _run(calibrate.scan_all([target]))
+    assert results[0] is not None
+    assert seen == {
+        "model": "gpt-4o",
+        "ids": ["gpt-4o", "gpt-4o-mini"],
+        "headers": {"server": "nginx"},
+    }
+
+
+def test_scan_all_auto_select_empty(monkeypatch, capsys) -> None:
+    async def fake_fetch(*a, **k):
+        return [], {}
+
+    monkeypatch.setattr(calibrate, "fetch_models_with_headers", fake_fetch)
+    target = _t("empty", "no_high")
+    target.model = ""
+    assert _run(calibrate.scan_all([target])) == [None]
+    assert "模型列表为空" in capsys.readouterr().err
 
 
 # ── save_raw / render_markdown ──────────────────────────────

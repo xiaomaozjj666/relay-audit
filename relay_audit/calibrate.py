@@ -46,7 +46,7 @@ from typing import Any
 
 from relay_audit import REPORTS_DIR
 from relay_audit.models import ScanConfig, ScanResult
-from relay_audit.scanner import run_scan
+from relay_audit.scanner import fetch_models_with_headers, run_scan
 
 VALID_LABELS = ("high", "no_high")
 
@@ -139,10 +139,29 @@ async def scan_all(
     results: list[ScanResult | None] = []
     for t in targets:
         os.environ["RELAY_API_KEY"] = t.api_key
-        config = ScanConfig(
-            base_url=t.base_url, model=t.model, timeout=timeout, quick=quick, quiet=True
-        )
         try:
+            model = t.model
+            model_ids = None
+            model_headers = None
+            if not model:
+                # 与 CLI 一致：未指定模型时自动选择，否则空 model 会让所有探针失败。
+                from relay_audit.cli import auto_select_model
+
+                ids, model_headers = await fetch_models_with_headers(t.base_url, t.api_key, timeout)
+                selected = auto_select_model(ids)
+                if not selected:
+                    raise RuntimeError("模型列表为空或无法自动选择，请指定 model")
+                model = selected[0]
+                model_ids = ids
+            config = ScanConfig(
+                base_url=t.base_url,
+                model=model,
+                model_ids=model_ids,
+                model_headers=model_headers,
+                timeout=timeout,
+                quick=quick,
+                quiet=True,
+            )
             result = await run_scan(config)
             print(
                 f"  [{t.label}] {t.name}: 高危 {result.high_count} "

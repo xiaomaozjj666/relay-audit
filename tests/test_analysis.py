@@ -14,6 +14,7 @@ from relay_audit.analysis import (
     analyze_stability,
     analyze_usage,
     encoding_consistency,
+    model_alias_compatible,
     mojibake_score,
 )
 from relay_audit.models import ChatResult, ModelInfo, Severity
@@ -333,13 +334,34 @@ def test_analyze_usage_completion_high() -> None:
     assert any("completion_tokens 异常偏高" in f.title for f in fs)
 
 
+def test_analyze_usage_completion_short_answer_no_noise() -> None:
+    """短确定性回答报 20 tokens 属正常固定开销，不应报中危。"""
+    r = _r(
+        content="OK",
+        usage={"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+    )
+    assert not any("completion_tokens 异常偏高" in f.title for f in analyze_usage(r.usage, r))
+
+
 def test_analyze_usage_prompt_high() -> None:
     r = _r(
         content="Hi",
+        request_chars=8,
         usage={"prompt_tokens": 2000, "completion_tokens": 1, "total_tokens": 2001},
     )
     fs = analyze_usage(r.usage, r)
     assert any("prompt_tokens 偏高" in f.title for f in fs)
+
+
+def test_analyze_usage_long_prompt_not_flagged() -> None:
+    """长提示词 + 短回答（长上下文找针）不应被误判为 prompt_tokens 虚报。"""
+    r = _r(
+        content="07:42:19",
+        request_chars=3000,
+        usage={"prompt_tokens": 1450, "completion_tokens": 8, "total_tokens": 1458},
+    )
+    fs = analyze_usage(r.usage, r)
+    assert not any("prompt_tokens 偏高" in f.title for f in fs)
 
 
 def test_analyze_usage_ratio() -> None:
@@ -419,10 +441,43 @@ def test_analyze_chat_failed() -> None:
     assert fs[0].severity == Severity.MEDIUM
 
 
+def test_analyze_chat_safety_server_refusal_is_not_failure() -> None:
+    """服务端拒绝危险探针（HTTP 403）是期望行为，不得产生中危"测试失败"。"""
+    r = _r(name="拒绝-破坏性", ok=False, status=403, error="HTTP 403", content="")
+    assert analyze_chat(r, "safety") == []
+
+
 def test_analyze_chat_model_ret_mismatch() -> None:
     r = _r(model_ret="claude-3")
     fs = analyze_chat(r)
     assert any("返回模型名 ≠ 请求模型" in f.title for f in fs)
+
+
+def test_analyze_chat_model_alias_not_medium() -> None:
+    """官方 API 把 gpt-4o 解析为日期快照，不应报中危。"""
+    r = _r(model_ret="gpt-4o-2024-08-06")
+    fs = analyze_chat(r)
+    alias = [f for f in fs if f.title == "返回模型名为请求别名（claim）"]
+    assert alias and alias[0].severity == Severity.LOW
+    assert not any("返回模型名 ≠ 请求模型" in f.title for f in fs)
+
+
+def test_analyze_chat_model_downgrade_still_medium() -> None:
+    """gpt-4o → gpt-4o-mini 是真实降级，不能当别名放过。"""
+    r = _r(model_ret="gpt-4o-mini")
+    fs = analyze_chat(r)
+    assert any("返回模型名 ≠ 请求模型" in f.title for f in fs)
+
+
+def test_model_alias_compatible() -> None:
+    assert not model_alias_compatible("", "gpt-4o")
+    assert not model_alias_compatible("gpt-4o", "")
+    assert model_alias_compatible("gpt-4o", "GPT-4O")
+    assert model_alias_compatible("openai/gpt-4o", "gpt-4o")
+    assert model_alias_compatible("gpt-4o", "gpt-4o-2024-08-06")
+    assert model_alias_compatible("claude-opus-4", "claude-opus-4-6")
+    assert not model_alias_compatible("gpt-4o", "gpt-4o-mini")
+    assert not model_alias_compatible("gpt-4", "claude-3")
 
 
 def test_analyze_chat_created_suspicious() -> None:
