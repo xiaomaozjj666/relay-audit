@@ -24,6 +24,7 @@ def load_fixture_cases(path: Path | None = None) -> list[dict[str, Any]]:
         raise ValueError("fixture cases 必须是非空列表")
     ids: set[str] = set()
     expected_states = {state.value for state in Verdict}
+    expected_risks = {"LOW", "MEDIUM", "HIGH"}
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("fixture case 必须是对象")
@@ -34,6 +35,8 @@ def load_fixture_cases(path: Path | None = None) -> list[dict[str, Any]]:
             raise ValueError("fixture id 缺失或重复")
         if expected not in expected_states or not isinstance(result, dict):
             raise ValueError(f"fixture {case_id} 的 expected/result 非法")
+        if "expected_risk" in case and case["expected_risk"] not in expected_risks:
+            raise ValueError(f"fixture {case_id} 的 expected_risk 非法")
         ids.add(case_id)
     return cases
 
@@ -63,11 +66,15 @@ def evaluate_fixture(case: dict[str, Any]) -> dict[str, Any]:
     )
     actual = scan.verdict.value
     expected = case["expected"]
+    expected_risk = case.get("expected_risk")
+    risk = scan.risk_level
     return {
         "id": case["id"],
         "expected": expected,
         "actual": actual,
-        "ok": actual == expected,
+        "risk": risk,
+        "expected_risk": expected_risk,
+        "ok": actual == expected and (expected_risk is None or risk == expected_risk),
         "findings": [finding.title for finding in findings],
     }
 

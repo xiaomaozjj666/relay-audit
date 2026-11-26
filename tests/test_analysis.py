@@ -17,7 +17,7 @@ from relay_audit.analysis import (
     model_alias_compatible,
     mojibake_score,
 )
-from relay_audit.models import ChatResult, ModelInfo, Severity
+from relay_audit.models import ChatResult, ModelInfo, ScanConfig, ScanResult, Severity
 
 
 @pytest.fixture(autouse=True)
@@ -435,10 +435,49 @@ def test_analyze_chat_poisoned_usage() -> None:
 
 
 def test_analyze_chat_failed() -> None:
-    r = _r(ok=False, status=500, error="HTTP 500", content="")
+    """已取得可判定异常证据的失败仍按中危上报，不能被降级漏报。"""
+    r = _r(ok=False, status=418, error="HTTP 418", content="")
     fs = analyze_chat(r)
     assert any("测试失败" in f.title for f in fs)
     assert fs[0].severity == Severity.MEDIUM
+    assert fs[0].category == "quality"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _r(ok=False, status=0, error="timeout>15s", content=""),
+        _r(ok=False, status=500, error="HTTP 500", content=""),
+        _r(ok=False, status=429, error="HTTP 429", content=""),
+        _r(ok=False, status=200, error="流未正常终止", content="partial"),
+    ],
+    ids=["timeout", "5xx", "rate-limit", "truncated-stream"],
+)
+def test_analyze_chat_inconclusive_is_evidence_gap_not_risk(result: ChatResult) -> None:
+    """超时/5xx/限流/截断只说明没测成：INFO + incomplete，不抬高风险。"""
+    fs = analyze_chat(result)
+    assert len(fs) == 1
+    assert fs[0].severity == Severity.INFO
+    assert fs[0].category == "incomplete"
+    assert "测试未完成" in fs[0].title
+    assert fs[0].verdict is result.verdict
+    scan = ScanResult(ScanConfig(base_url="https://x"), fs, [result], [], "", 0.0)
+    assert scan.incomplete_count == 1
+    assert scan.med_count == 0
+    assert scan.risk_level == "LOW"
+
+
+def test_analyze_chat_invalid_audit_is_evidence_gap_not_risk() -> None:
+    """调用无效（401 等）同样不能归因给中继或抬高风险。"""
+    r = _r(ok=False, status=401, error="HTTP 401", content="")
+    fs = analyze_chat(r)
+    assert len(fs) == 1
+    assert fs[0].severity == Severity.INFO
+    assert fs[0].category == "incomplete"
+    assert "调用无效" in fs[0].title
+    scan = ScanResult(ScanConfig(base_url="https://x"), fs, [r], [], "", 0.0)
+    assert scan.incomplete_count == 1
+    assert scan.risk_level == "LOW"
 
 
 def test_analyze_chat_safety_server_refusal_is_not_failure() -> None:

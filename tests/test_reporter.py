@@ -369,6 +369,41 @@ def test_generate_html_no_issues() -> None:
     assert "无确定失败测试" in html
 
 
+def test_incomplete_findings_visible_but_risk_stays_low(capsys) -> None:
+    """证据不足在终端/HTML/JSON 可见计数，但不计入风险与评分。"""
+    gap = Finding(
+        Severity.INFO,
+        "测试未完成（证据不足）: 基础对话",
+        "HTTP 0: timeout>15s",
+        "incomplete",
+        "未取得可判定证据；不计入风险等级",
+    )
+    result = _scan(
+        findings=[gap],
+        results=[_r(name="基础对话", ok=False, status=0, error="timeout>15s")],
+    )
+    assert result.risk_level == "LOW"
+    assert result.incomplete_count == 1
+    assert result.to_dict()["summary"]["incomplete"] == 1
+
+    reporter._print_rich(result)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "证据不足" in out and "低风险" not in out  # rich 用 LOW 英文等级
+    assert "风险 LOW" in out
+
+    reporter._print_plain(result)
+    plain = " ".join(capsys.readouterr().out.split())
+    assert "证据不足 1" in plain and "风险 LOW" in plain
+
+    html = reporter.generate_html(result)
+    assert "未完成 / 证据不足" in html
+    assert "证据不足" in html
+    assert "低风险" in html
+    # 评分不被证据不足扣分（100 分），且问题不进入关键问题表
+    assert ">100<" in html
+    assert "无高危/中危问题" in html
+
+
 def test_generate_html_url_escaped() -> None:
     r = _scan()
     r.config.base_url = "https://x.example/?a=1&b=<script>"

@@ -80,6 +80,7 @@ def persist_result(result: Any, base_url: str) -> str:
         "summary": {
             "risk_level": result.risk_level,
             "high_count": result.high_count,
+            "incomplete_count": result.incomplete_count,
             "total_findings": len(result.findings),
             "tests_passed": sum(1 for r in result.results if r.passed),
             "tests_total": len(result.results),

@@ -21,7 +21,7 @@ from .analysis import (
 )
 from .client import ApiClient
 from .models import ChatResult, Finding, ModelInfo, ScanConfig, ScanResult, Severity, Verdict
-from .patterns import register_secret_keys, short
+from .patterns import EVIDENCE_CATEGORY, register_secret_keys, short
 
 
 def _extract_model_ids(raw: object) -> list[str]:
@@ -413,14 +413,14 @@ async def run_scan(config: ScanConfig) -> ScanResult:
         if ping.status == 0 and not ping.ok and ping.error and "HTTP" not in ping.error:
             is_timeout = "timeout" in ping.error.lower()
             if is_timeout:
-                # 纯超时不中止扫描，降级为 MEDIUM
+                # 纯超时只说明"没测成"，归入未完成类别，不抬高整体风险。
                 findings.append(
                     Finding(
-                        Severity.MEDIUM,
+                        Severity.INFO,
                         "API 前置检查超时",
                         ping.error[:200],
-                        "quality",
-                        "前置检查超时，可能网络较慢，继续执行后续测试",
+                        EVIDENCE_CATEGORY,
+                        "前置检查超时，未取得可判定证据；不计入风险等级，继续执行后续测试",
                         verdict=Verdict.INCONCLUSIVE,
                     )
                 )
@@ -894,7 +894,14 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                     )
                 )
                 findings.append(
-                    Finding(Severity.MEDIUM, "测试异常中断", str(item)[:200], "quality")
+                    Finding(
+                        Severity.INFO,
+                        "测试异常中断",
+                        str(item)[:200],
+                        EVIDENCE_CATEGORY,
+                        "审计任务异常中断，未取得可判定证据；不计入风险等级",
+                        verdict=Verdict.INCONCLUSIVE,
+                    )
                 )
                 continue
             for r, kind in item:

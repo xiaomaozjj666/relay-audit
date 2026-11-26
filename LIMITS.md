@@ -15,6 +15,8 @@ Relay Audit 是对 OpenAI 兼容中继的**黑盒、行为级、抽样审计**�
 
 通过率只以 **pass + fail** 为分母；诊断项（稳定性、突发、对比）、`inconclusive` 和 `invalid_audit` 均独立计数、不进入分母。普通探针拒答是 `fail`；安全探针的明确拒答或兼容拒绝状态码是预期 `pass`。安全探针的 429/5xx 按既有拒答兼容口径处理，因此不能用来推断中继整体可用性。
 
+`inconclusive` 或 `invalid_audit` 的单项发现归入 **未完成/证据不足**（`category=incomplete`）并以 `info` 级别展示，独立计数为 `summary.incomplete`（CLI 与 HTML 同步显示），**不参与风险等级与评分**。只有已取得可判定异常证据的发现才按原等级驱动风险；因此超时、限流、5xx、截断或调用无效不会把整体风险等级从低抬到中/高。若所有探针都未完成，总判定仍为 `inconclusive`（退出码 `5`），不会被误报为低风险通过。
+
 `ok` 继续表示传输层旧语义，`outcome/passed/model_ret` 为兼容字段；新集成必须读取 `verdict`。旧脚本若仍用 `ok` 推断审计结论，需要迁移。
 
 ## 2. 原理上不可检测或不能排除的作恶

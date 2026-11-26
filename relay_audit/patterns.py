@@ -300,7 +300,13 @@ CAT_CN = {
     "performance": "性能",
     "model": "模型",
     "general": "通用",
+    "incomplete": "未完成",
 }
+
+# 证据不足 / 审计未完成发现单独归类的类别名。
+# 这类发现只保留可见计数（summary.incomplete / CLI / HTML），
+# 不参与风险等级与评分，避免把"没测成"当成"测得有问题"。
+EVIDENCE_CATEGORY = "incomplete"
 
 SEV_CN = {
     "critical": "严重",

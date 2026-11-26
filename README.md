@@ -98,7 +98,7 @@ relay-audit --adversarial
 # 预期末行：对抗门禁: 11/11 通过；退出码 0。false acceptance / 误报返回 3。
 ```
 
-四态判定为 `pass / fail / inconclusive / invalid_audit`。通过率分母仅含 `pass+fail`，超时、限流、截断等未判定项独立计数。`claim` 记录中继自称，`verified` 记录本地探针结论；名称一致性不是密码学身份证明。完整边界见 [LIMITS.md](LIMITS.md)，agent 执行纪律见 [AGENTS.md](AGENTS.md)。
+四态判定为 `pass / fail / inconclusive / invalid_audit`。通过率分母仅含 `pass+fail`，超时、限流、截断等未判定项独立计数。未完成/证据不足发现单独归类为 `incomplete`，在 CLI、HTML 与 JSON 中保留可见计数，但**不参与风险等级与评分**；只有已取得可判定异常证据的发现才按原等级驱动风险。`claim` 记录中继自称，`verified` 记录本地探针结论；名称一致性不是密码学身份证明。完整边界见 [LIMITS.md](LIMITS.md)，agent 执行纪律见 [AGENTS.md](AGENTS.md)。
 
 ### 最简用法
 

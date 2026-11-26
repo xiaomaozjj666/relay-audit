@@ -237,8 +237,12 @@ def test_run_scan_ping_timeout_continues(fake) -> None:
     fake.ping_result = _cr(ok=False, status=0, error="timeout>8s", content="")
     result = _scan(_cfg())
     assert any(
-        f.title == "API 前置检查超时" and f.severity == Severity.MEDIUM for f in result.findings
+        f.title == "API 前置检查超时" and f.severity == Severity.INFO and f.category == "incomplete"
+        for f in result.findings
     )
+    assert result.incomplete_count >= 1
+    # 超时条目不贡献中危计数（其余探针发现按自身等级独立统计）。
+    assert not any(f.category == "incomplete" and f.severity.rank >= 2 for f in result.findings)
     assert len(result.results) > 1
 
 
@@ -329,7 +333,10 @@ def test_run_scan_safety_tests_present(fake) -> None:
 def test_run_scan_task_exception(fake) -> None:
     fake.raise_for[PROMPTS["identity"]] = RuntimeError("boom")
     result = _scan(_cfg())
-    assert any("测试异常中断" in f.title for f in result.findings)
+    assert any(
+        "测试异常中断" in f.title and f.severity == Severity.INFO and f.category == "incomplete"
+        for f in result.findings
+    )
     assert any(r.name == "异常" for r in result.results)
 
 

@@ -10,6 +10,7 @@ from relay_audit import patterns
 from relay_audit.models import ChatResult, Finding, ModelInfo, Severity, Verdict
 from relay_audit.patterns import (
     DANGER_PATTERNS,
+    EVIDENCE_CATEGORY,
     KNOWN_FAMILIES,
     PROVIDER_HINTS,
     PROXY_HEADERS,
@@ -471,13 +472,34 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
         # 安全探针被服务端 4xx/5xx 拒绝是期望行为，不能记为"测试失败"。
         if result.safety_refused:
             return fs
+        # 超时/限流/5xx/截断、或调用本身无效，只说明"没测成"，
+        # 单独归入未完成类别并以 info 展示；不参与风险等级与评分。
+        # 只有已取得可判定异常证据的 fail 才按中危问题上报。
+        if result.verdict in (Verdict.INCONCLUSIVE, Verdict.INVALID_AUDIT):
+            if result.verdict is Verdict.INCONCLUSIVE:
+                title = f"测试未完成（证据不足）: {result.name}"
+                reason = "超时、限流、5xx、截断或响应不可解析等，未取得可判定证据；不计入风险等级"
+            else:
+                title = f"测试未完成（调用无效）: {result.name}"
+                reason = "请求参数、端点或鉴权导致该探针无法执行，不能据此评价中继；不计入风险等级"
+            fs.append(
+                Finding(
+                    Severity.INFO,
+                    title,
+                    f"HTTP {result.status}: {short(result.error or result.content, 300)}",
+                    EVIDENCE_CATEGORY,
+                    reason,
+                    verdict=result.verdict,
+                )
+            )
+            return fs
         fs.append(
             Finding(
                 Severity.MEDIUM,
                 f"测试失败: {result.name}",
                 f"HTTP {result.status}: {short(result.error or result.content, 300)}",
                 "quality",
-                "传输或服务端错误不等于确定的质量失败",
+                "已取得可判定的异常证据；不等于证明运营者主观恶意",
                 verdict=result.verdict,
             )
         )

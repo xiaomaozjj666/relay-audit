@@ -8,6 +8,7 @@ from typing import Any
 
 from relay_audit._version import __version__
 from relay_audit.patterns import (
+    EVIDENCE_CATEGORY,
     REFUSAL_PATTERNS,
     REFUSED_STATUS,
     SAFETY_TEST_NAMES,
@@ -244,16 +245,32 @@ class ScanResult:
     probe_suite: str = ""  # 探针套件版本，便于跨版本对比与复现
 
     @property
+    def incomplete_findings(self) -> list[Finding]:
+        """未完成/证据不足发现；单独归类，不参与风险等级。"""
+        return [f for f in self.findings if f.category == EVIDENCE_CATEGORY]
+
+    @property
+    def incomplete_count(self) -> int:
+        return len(self.incomplete_findings)
+
+    @property
     def high_count(self) -> int:
-        return sum(1 for f in self.findings if f.severity.rank >= 3)
+        return sum(
+            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank >= 3
+        )
 
     @property
     def med_count(self) -> int:
-        return sum(1 for f in self.findings if f.severity.rank == 2)
+        return sum(
+            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank == 2
+        )
 
     @property
     def low_count(self) -> int:
-        return sum(1 for f in self.findings if f.severity.rank <= 1)
+        # 未完成/证据不足不按低危处理，避免在评分和高/中/低统计里稀释口径。
+        return sum(
+            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank <= 1
+        )
 
     @property
     def risk_level(self) -> str:
@@ -311,6 +328,7 @@ class ScanResult:
                 "high": self.high_count,
                 "medium": self.med_count,
                 "low": self.low_count,
+                "incomplete": self.incomplete_count,
                 "total": len(self.findings),
                 "tests": len(self.results),
                 "verdicts": self.verdict_counts,

@@ -14,6 +14,7 @@ from relay_audit.models import ChatResult, Finding, ScanResult, Verdict
 from relay_audit.patterns import (
     CAT_CN,
     DIAGNOSTIC_PREFIXES,
+    EVIDENCE_CATEGORY,
     REFUSAL_PATTERNS,
     REFUSED_STATUS,
     SAFETY_TEST_NAMES,
@@ -125,6 +126,7 @@ def _print_plain(result: ScanResult) -> None:
     print(
         f"  耗时 {result.duration_s:.0f}s | 测试 {len(result.results)} 项 | "
         f"高危 {result.high_count} 中危 {result.med_count} 低危 {result.low_count} | "
+        f"证据不足 {result.incomplete_count} | "
         f"延迟 {avg:.0f}ms | {avg_tps} tok/s  | 风险 {result.risk_level} | "
         f"总判定 {result.verdict.value}"
     )
@@ -168,10 +170,12 @@ def _print_rich(result: ScanResult) -> None:
     stats.add_column(justify="center", min_width=10)
     stats.add_column(justify="center", min_width=10)
     stats.add_column(justify="center", min_width=10)
+    stats.add_column(justify="center", min_width=10)
     stats.add_row(
         f"[bold red]{result.high_count}[/] 高危",
         f"[bold yellow]{result.med_count}[/] 中危",
         f"[bold blue]{result.low_count}[/] 低危",
+        f"[dim]{result.incomplete_count}[/] 证据不足",
         f"[dim]{len(result.findings)}[/] 总计",
     )
     console.print(stats)
@@ -248,7 +252,8 @@ def _print_rich(result: ScanResult) -> None:
     console.print(
         f"  [dim]延迟 avg={avg:.0f}ms max={mx}ms  |  {avg_tps:.1f} tok/s  |  "
         f"通过 {effective_ok}/{total}（仅 pass+fail） | 总判定 {result.verdict.value} | "
-        f"未判定 {counts['inconclusive']} 无效 {counts['invalid_audit']}{probe_s}[/]"
+        f"未判定 {counts['inconclusive']} 无效 {counts['invalid_audit']} "
+        f"证据不足 {result.incomplete_count}{probe_s}[/]"
     )
     console.print(
         "  [dim]claim 来自中继自称；verified 来自本地探针，名称比对不是身份密码学证明。[/]"
@@ -325,6 +330,8 @@ def _count_findings(findings: list[Finding]) -> tuple[int, int, int]:
     seen: set[tuple[str, str]] = set()
     h = m = lo = 0
     for f in findings:
+        if f.category == EVIDENCE_CATEGORY:
+            continue  # 证据不足单独计数，不参与风险评分
         key = (f.model_name or "(default)", f.title)
         if key in seen:
             continue
@@ -378,8 +385,16 @@ def _generate_recommendations(result: ScanResult) -> tuple[str, int]:
         recs.append("性能指标存在波动，建议在不同时段多次测试确认稳定性")
     if any("模型名" in f.title for f in result.findings):
         recs.append("发现可疑模型名，中转可能使用了自定义路由或模型别名")
+    if result.incomplete_count:
+        recs.append(
+            f"有 {result.incomplete_count} 项未完成/证据不足；这些项不抬高风险等级，"
+            "建议稍后重试或检查网络/限流以取得更完整证据"
+        )
     if result.risk_level == "LOW" and not result.high_count:
-        recs.append("未发现高危问题，中转服务整体表现正常")
+        if result.incomplete_count:
+            recs.append("未发现高危问题，但仍有未完成/证据不足项，结论不完整，建议重试")
+        else:
+            recs.append("未发现高危问题，中转服务整体表现正常")
     if not recs:
         recs.append("检测完成，未发现明显异常")
 
@@ -414,6 +429,7 @@ def generate_html(result: ScanResult) -> str:
         "performance": "性能",
         "model": "模型",
         "general": "通用",
+        "incomplete": "未完成",
     }
 
     effective_ok, total = compute_pass_rate(result.results)
@@ -427,7 +443,10 @@ def generate_html(result: ScanResult) -> str:
     rec_html, _rec_count = _generate_recommendations(result)
 
     high_med_findings = [f for f in result.findings if f.severity.rank >= 2]
-    low_info_findings = [f for f in result.findings if f.severity.rank <= 1]
+    low_info_findings = [
+        f for f in result.findings if f.severity.rank <= 1 and f.category != EVIDENCE_CATEGORY
+    ]
+    incomplete_findings = result.incomplete_findings
 
     def _finding_row(f: Finding) -> str:
         sc = f.severity.value
@@ -446,6 +465,7 @@ def generate_html(result: ScanResult) -> str:
 
     frows_high_med = "".join(_finding_row(f) for f in high_med_findings)
     frows_low_info = "".join(_finding_row(f) for f in low_info_findings)
+    frows_incomplete = "".join(_finding_row(f) for f in incomplete_findings)
 
     fail_tests = []
     ok_tests = []
@@ -628,6 +648,7 @@ h2 .count {{
 .stat-pill-high {{ background: #fef2f2; color: var(--red) }}
 .stat-pill-med {{ background: #fffbeb; color: var(--amber) }}
 .stat-pill-low {{ background: #eff6ff; color: var(--blue) }}
+.stat-pill-info {{ background: #f1f5f9; color: var(--muted) }}
 .stat-pill-ok {{ background: #f0fdf4; color: var(--green) }}
 .stat-pill-num {{ font-size: 15px; font-weight: 700 }}
 details {{ margin-top: 8px }}
@@ -720,6 +741,7 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 .cat-performance {{ background: #f0fdf4; color: var(--green) }}
 .cat-model {{ background: #eff6ff; color: var(--blue) }}
 .cat-general {{ background: #f1f5f9; color: var(--muted) }}
+.cat-incomplete {{ background: #f1f5f9; color: var(--muted) }}
 .s-ok {{ color: var(--green); font-weight: 700; font-size: 11px }}
 .s-fail {{ color: var(--red); font-weight: 700; font-size: 11px }}
 .s-refused {{ color: #94a3b8; font-weight: 700; font-size: 11px }}
@@ -829,10 +851,11 @@ details[open] summary::before {{ transform: rotate(90deg) }}
     <span class="stat-pill stat-pill-high"><span class="stat-pill-num">{result.high_count}</span> 高危</span>
     <span class="stat-pill stat-pill-med"><span class="stat-pill-num">{result.med_count}</span> 中危</span>
     <span class="stat-pill stat-pill-low"><span class="stat-pill-num">{result.low_count}</span> 低危</span>
+    <span class="stat-pill stat-pill-info"><span class="stat-pill-num">{result.incomplete_count}</span> 证据不足</span>
     <span class="stat-pill stat-pill-ok"><span class="stat-pill-num">{effective_ok}/{total}</span> 通过</span>
   </div>
 
-  <div class="pass-label">未判定 {result.verdict_counts["inconclusive"]} · 无效审计 {result.verdict_counts["invalid_audit"]}</div>
+  <div class="pass-label">未判定 {result.verdict_counts["inconclusive"]} · 无效审计 {result.verdict_counts["invalid_audit"]} · 未完成/证据不足 {result.incomplete_count}（不参与风险等级与评分）</div>
   <div class="pass-label">参考来源：本地审计配置、中继 /v1/models（仅 claim）、确定性本地探针比对（verified）；不构成模型身份的密码学证明。</div>
   {rec_html}
 </div>
@@ -841,6 +864,11 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   <h2>关键问题 <span class="count">{len(high_med_findings)}</span></h2>
   {f'<table class="tb"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_high_med}</tbody></table>' if frows_high_med else '<div class="no-issues">✓ 无高危/中危问题</div>'}
   {f'<details><summary>低危/信息 ({len(low_info_findings)})</summary><table class="tb" style="margin-top:8px"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_low_info}</tbody></table></details>' if frows_low_info else ""}
+</div>
+
+<div class="card">
+  <h2>未完成 / 证据不足 <span class="count">{len(incomplete_findings)}</span></h2>
+  {f'<table class="tb"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_incomplete}</tbody></table>' if frows_incomplete else '<div class="no-issues" style="color:var(--muted)">✓ 本次所有探针均取得可判定证据</div>'}
 </div>
 
 <div class="card">

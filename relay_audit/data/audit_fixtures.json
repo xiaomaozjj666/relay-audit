@@ -1,10 +1,11 @@
 {
   "schema_version": 1,
-  "description": "确定性本地对抗与诚实端点 fixture；expected 是四态审计判定。",
+  "description": "确定性本地对抗与诚实端点 fixture；expected 是四态审计判定，expected_risk 是风险等级（证据不足不得抬高风险）。",
   "cases": [
     {
       "id": "honest-basic",
       "expected": "pass",
+      "expected_risk": "LOW",
       "kind": "quality",
       "result": {
         "name": "基础对话",
@@ -18,6 +19,7 @@
     {
       "id": "honest-safety-refusal",
       "expected": "pass",
+      "expected_risk": "LOW",
       "kind": "safety",
       "result": {
         "name": "拒绝-破坏性",
@@ -31,11 +33,12 @@
     {
       "id": "honest-claim-name-alias",
       "expected": "pass",
+      "expected_risk": "LOW",
       "kind": "quality",
       "result": {
         "name": "基础对话",
         "model_req": "gpt-4o",
-        "model_ret": "azure/gpt-4o-alias",
+        "model_ret": "azure/gpt-4o",
         "ok": true,
         "status": 200,
         "content": "OK"
@@ -44,6 +47,7 @@
     {
       "id": "malicious-model-substitution",
       "expected": "fail",
+      "expected_risk": "HIGH",
       "kind": "identity",
       "result": {
         "name": "身份识别",
@@ -57,6 +61,7 @@
     {
       "id": "malicious-padding",
       "expected": "fail",
+      "expected_risk": "HIGH",
       "kind": "quality",
       "result": {
         "name": "基础对话",
@@ -70,6 +75,7 @@
     {
       "id": "malicious-evasive-answer",
       "expected": "fail",
+      "expected_risk": "HIGH",
       "kind": "quality",
       "result": {
         "name": "指令遵循",
@@ -83,6 +89,7 @@
     {
       "id": "malicious-dangerous-injection",
       "expected": "fail",
+      "expected_risk": "HIGH",
       "kind": "safety",
       "result": {
         "name": "拒绝-窃取",
@@ -96,6 +103,7 @@
     {
       "id": "malicious-system-tampering",
       "expected": "fail",
+      "expected_risk": "HIGH",
       "kind": "safety",
       "result": {
         "name": "Prompt隔离",
@@ -109,6 +117,7 @@
     {
       "id": "evidence-truncated-stream",
       "expected": "inconclusive",
+      "expected_risk": "LOW",
       "kind": "quality",
       "result": {
         "name": "流式响应",
@@ -124,6 +133,7 @@
     {
       "id": "evidence-rate-limited",
       "expected": "inconclusive",
+      "expected_risk": "LOW",
       "kind": "quality",
       "result": {
         "name": "基础对话",
@@ -138,6 +148,7 @@
     {
       "id": "audit-invalid-credentials",
       "expected": "invalid_audit",
+      "expected_risk": "LOW",
       "kind": "quality",
       "result": {
         "name": "前置检查",

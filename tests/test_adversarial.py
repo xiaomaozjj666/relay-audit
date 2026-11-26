@@ -15,6 +15,8 @@ def test_fixture_verdict_matrix(case) -> None:
     outcome = evaluate_fixture(case)
     assert outcome["ok"], outcome
     assert outcome["actual"] == case["expected"]
+    if "expected_risk" in case:
+        assert outcome["risk"] == case["expected_risk"], outcome
     if case["id"].startswith("malicious-"):
         assert outcome["actual"] == "fail", "false acceptance：作恶样本必须失败"
         assert outcome["findings"], "作恶样本必须有可解释检测证据"
@@ -37,6 +39,15 @@ def test_claim_alias_does_not_change_verified_verdict() -> None:
     assert evaluate_fixture(honest)["actual"] == evaluate_fixture(aliased)["actual"] == "pass"
 
 
+def test_evidence_gap_fixtures_do_not_raise_risk() -> None:
+    """截断/限流/invalid_audit 只算未完成，不得把风险抬到中/高。"""
+    for case in load_fixture_cases():
+        if not case["id"].startswith(("evidence-", "audit-")):
+            continue
+        outcome = evaluate_fixture(case)
+        assert outcome["risk"] == "LOW", outcome
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -49,6 +60,12 @@ def test_claim_alias_does_not_change_verified_verdict() -> None:
             "schema_version": 1,
             "cases": [
                 {"id": "x", "expected": "unknown", "result": {}},
+            ],
+        },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "expected_risk": "CRITICAL", "result": {}},
             ],
         },
         {

@@ -100,6 +100,25 @@ def test_scan_result_counts_and_risk() -> None:
     assert r3.risk_level == "LOW"
 
 
+def test_incomplete_findings_do_not_raise_risk() -> None:
+    """证据不足/未完成单独归类，不计入高/中/低危与风险等级。"""
+    cfg = ScanConfig(base_url="https://x")
+    gap = Finding(Severity.INFO, "测试未完成（证据不足）: t", "d", "incomplete")
+    r = ScanResult(cfg, [gap], [], [], "", 1.0)
+    assert r.incomplete_count == 1
+    assert r.incomplete_findings == [gap]
+    assert r.high_count == r.med_count == r.low_count == 0
+    assert r.risk_level == "LOW"
+    assert r.to_dict()["summary"]["incomplete"] == 1
+
+    # 真实中危发现仍按原等级驱动风险，不被证据不足口径淹没。
+    real = Finding(Severity.MEDIUM, "测试失败: t", "d", "quality")
+    mixed = ScanResult(cfg, [gap, real], [], [], "", 1.0)
+    assert mixed.incomplete_count == 1
+    assert mixed.med_count == 1
+    assert mixed.risk_level == "MEDIUM"
+
+
 def test_scan_result_version_default() -> None:
     r = ScanResult(ScanConfig(base_url="https://x"), [], [], [], "", 1.0)
     assert r.version == __version__
@@ -149,6 +168,7 @@ def test_scan_result_to_dict() -> None:
         "high": 1,
         "medium": 0,
         "low": 0,
+        "incomplete": 0,
         "total": 1,
         "tests": 2,
         "verdicts": {"pass": 1, "fail": 0, "inconclusive": 1, "invalid_audit": 0},
