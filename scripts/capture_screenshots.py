@@ -1,8 +1,9 @@
 """Generate fresh README screenshots (report-sample.png & serve-dashboard.png).
 
-Starts the bundled mock relay, runs a real scan against it into a temporary
-reports directory, and captures both the generated HTML report and the
-``relay-audit --serve`` dashboard via Playwright (Edge/Chromium).
+Starts bundled mock relay instances (standard + mid-scan 401 ban simulation),
+runs real ``relay-audit`` scans into an isolated temporary reports directory,
+and captures both the generated HTML report (with findings expanded) and the
+``relay-audit --serve`` multi-run history dashboard via Playwright.
 
 Usage:
     python scripts/capture_screenshots.py
@@ -41,11 +42,9 @@ def _wait_http(url: str, timeout: float = 15.0) -> None:
     raise RuntimeError(f"Service did not become ready in time: {url}")
 
 
-def _capture_with_node_playwright(html_file: Path, serve_url: str, out_dir: Path) -> None:
+def _capture_with_playwright(html_file: Path, serve_url: str, out_dir: Path) -> None:
     """Use Playwright (Python if available, else Node @playwright/test via Edge)."""
     script = f"""
-const fs = require("node:fs");
-const path = require("node:path");
 const pwPath = process.env.PW_MODULE || "@playwright/test";
 const {{ chromium }} = require(pwPath);
 
@@ -57,18 +56,29 @@ const {{ chromium }} = require(pwPath);
     browser = await chromium.launch();
   }}
   const ctx = await browser.newContext({{
-    viewport: {{ width: 1280, height: 900 }},
+    viewport: {{ width: 1280, height: 860 }},
     deviceScaleFactor: 1,
   }});
   const page = await ctx.newPage();
 
   await page.goto({html_file.as_uri()!r}, {{ waitUntil: "networkidle" }});
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(500);
+  // 展开低危/信息分组，完整呈现多等级检出项
+  await page.evaluate(() => {{
+    for (const s of document.querySelectorAll("details > summary")) {{
+      if ((s.textContent || "").includes("低危")) {{
+        s.click();
+        break;
+      }}
+    }}
+  }});
+  await page.waitForTimeout(300);
   await page.screenshot({{
     path: {str(out_dir / "report-sample.png")!r},
     fullPage: true,
   }});
 
+  await page.setViewportSize({{ width: 1280, height: 680 }});
   await page.goto({serve_url!r}, {{ waitUntil: "networkidle" }});
   await page.waitForTimeout(700);
   await page.screenshot({{
@@ -89,10 +99,19 @@ const {{ chromium }} = require(pwPath);
                 browser = pw.chromium.launch(channel="msedge")
             except Exception:
                 browser = pw.chromium.launch()
-            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page = browser.new_page(viewport={"width": 1280, "height": 860})
             page.goto(html_file.as_uri(), wait_until="networkidle")
-            page.wait_for_timeout(600)
+            page.wait_for_timeout(500)
+            page.evaluate(
+                """() => {
+                    for (const s of document.querySelectorAll("details > summary")) {
+                        if ((s.textContent || "").includes("低危")) { s.click(); break; }
+                    }
+                }"""
+            )
+            page.wait_for_timeout(300)
             page.screenshot(path=str(out_dir / "report-sample.png"), full_page=True)
+            page.set_viewport_size({"width": 1280, "height": 680})
             page.goto(serve_url, wait_until="networkidle")
             page.wait_for_timeout(700)
             page.screenshot(path=str(out_dir / "serve-dashboard.png"))
@@ -108,6 +127,7 @@ const {{ chromium }} = require(pwPath);
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     mock_port = _free_port()
+    ban_port = _free_port()
     serve_port = _free_port()
 
     with tempfile.TemporaryDirectory(prefix="relay-audit-shots-") as tmp:
@@ -130,11 +150,26 @@ def main() -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        ban_proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "mock_relay.py"),
+                "--port",
+                str(ban_port),
+                "--ban-after",
+                "10",
+            ],
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         serve_proc: subprocess.Popen[bytes] | None = None
         try:
             _wait_http(f"http://127.0.0.1:{mock_port}/v1/models")
+            _wait_http(f"http://127.0.0.1:{ban_port}/v1/models")
 
-            # Run two real scans so the history dashboard has realistic multi-entry content
+            # 1) 完整流式审计（身份替换 + 可疑模型名 + 多供应商聚合）
             subprocess.run(
                 [
                     sys.executable,
@@ -150,6 +185,23 @@ def main() -> int:
                 env=env,
                 check=False,
             )
+            # 2) 中途封号模拟（演示 401 USER_INACTIVE 与证据不足单独归类）
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "relay_audit",
+                    "--base-url",
+                    f"http://127.0.0.1:{ban_port}",
+                    "--model",
+                    "claude-opus-4-6",
+                    "--quick",
+                ],
+                cwd=str(REPO_ROOT),
+                env=env,
+                check=False,
+            )
+            # 3) 匹配模型身份快速扫描（形成多目标/多状态历史记录）
             subprocess.run(
                 [
                     sys.executable,
@@ -158,7 +210,7 @@ def main() -> int:
                     "--base-url",
                     f"http://127.0.0.1:{mock_port}",
                     "--model",
-                    "claude-opus-4-6",
+                    "glm-4.7",
                     "--quick",
                 ],
                 cwd=str(REPO_ROOT),
@@ -169,7 +221,6 @@ def main() -> int:
             html_reports = sorted(reports_dir.glob("relay_report_*.html"), reverse=True)
             if not html_reports:
                 raise RuntimeError("No HTML report was generated by mock scan")
-            # Prefer the full stream scan (first generated, oldest or largest)
             target_html = max(html_reports, key=lambda p: p.stat().st_size)
 
             serve_proc = subprocess.Popen(
@@ -187,7 +238,7 @@ def main() -> int:
                 stderr=subprocess.DEVNULL,
             )
             _wait_http(f"http://127.0.0.1:{serve_port}/api/reports")
-            _capture_with_node_playwright(target_html, f"http://127.0.0.1:{serve_port}/", OUT_DIR)
+            _capture_with_playwright(target_html, f"http://127.0.0.1:{serve_port}/", OUT_DIR)
             print("Generated:", OUT_DIR / "report-sample.png")
             print("Generated:", OUT_DIR / "serve-dashboard.png")
         finally:
@@ -196,6 +247,8 @@ def main() -> int:
                 serve_proc.wait(timeout=5)
             mock_proc.terminate()
             mock_proc.wait(timeout=5)
+            ban_proc.terminate()
+            ban_proc.wait(timeout=5)
     return 0
 
 
