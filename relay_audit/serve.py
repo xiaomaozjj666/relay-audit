@@ -346,7 +346,7 @@ tr:last-child td{border-bottom:none}
 tr:hover td{background:#fafbff}
 a{color:#1a73e8;text-decoration:none}
 a:hover{text-decoration:underline}
-a.view-btn{display:inline-block;padding:2px 8px;background:#4f46e5;color:#fff !important;border-radius:4px;font-size:11px;font-weight:600;margin-right:4px}
+a.view-btn{display:inline-block;padding:3px 10px;background:#4f46e5;color:#fff !important;border-radius:4px;font-size:11px;font-weight:600;margin-right:4px;white-space:nowrap}
 a.view-btn:hover{background:#4338ca}
 a.refresh-btn{font-size:11px;color:#4f46e5;text-decoration:none;border:1px solid #c7d2fe;padding:2px 10px;border-radius:10px;font-weight:600}
 a.refresh-btn:hover{background:#eef2ff}
@@ -374,7 +374,7 @@ function render(){
     document.getElementById('app').innerHTML='<div class="empty"><p>暂无匹配报告</p></div>';
     return;
   }
-  const html='<table><tr><th style="width:140px">时间</th><th>目标</th><th style="width:70px">风险</th><th style="width:60px">操作</th></tr>'+
+  const html='<table><tr><th style="width:140px">时间</th><th>目标</th><th style="width:84px">风险</th><th style="width:92px">操作</th></tr>'+
     data.map(r=>{
       const riskCls=r.risk_level||'UNKNOWN';
       const typeBadge=r.type==='html'?'<span class="badge-type badge-html">HTML</span>':'<span class="badge-type badge-json">JSON</span>';

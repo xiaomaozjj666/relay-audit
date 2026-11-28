@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-pytest-brightgreen" alt="pytest" />
+  <img src="https://img.shields.io/badge/tests-639%20passed-brightgreen" alt="639 tests passed" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -37,13 +37,15 @@ flowchart LR
     J --> L
 ```
 
-## Sample report
+## Sample report & dashboard
 
-HTML report produced by a full scan against the bundled mock relay — risk level, score, pass rate, and failed probes at a glance:
+HTML report produced by a real `v2.3.8` scan against the bundled mock relay (four-state verdict, separate `incomplete` section, risk level, score, and probe details) alongside the built-in `--serve` historical report browser:
 
-| HTML visual report (low-risk sample) |
-| :---: |
-| <img src="docs/screenshots/report-sample.png" alt="Relay Audit sample report" width="820" /> |
+| HTML visual report (`v2.3.8` live capture) | Report history dashboard (`--serve` / Desktop App) |
+| :---: | :---: |
+| <img src="docs/screenshots/report-sample.png" alt="Relay Audit sample report" width="100%" /> | <img src="docs/screenshots/serve-dashboard.png" alt="Relay Audit report history dashboard" width="100%" /> |
+
+> Regenerate both screenshots anytime via `python scripts/capture_screenshots.py` (runs against the bundled mock relay in an isolated temp directory).
 
 ## What it checks
 
@@ -71,6 +73,8 @@ relay-audit --base-url https://api.example.com
 ```
 
 Run `relay-audit` with no arguments for an interactive mode: it masks key input, fetches the model list, auto-picks the top models, and runs concurrent scans.
+
+On Windows, you can also build a native WebView2 desktop report viewer (`desktop-app\Relay Audit.exe`, no console window or browser tab) via `.\scripts\build-desktop.ps1` (pass `-DesktopShortcut` to add a Desktop shortcut).
 
 Want to try the full workflow without a real key? Spin up the bundled mock relay:
 
@@ -103,12 +107,13 @@ relay-audit --adversarial
 # Expected final line "对抗门禁: 11/11 通过" and exit 0. False acceptance or a false alarm returns 3.
 ```
 
-The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass-rate denominator covers only `pass+fail`; timeouts, rate limits and truncation are counted separately as undetermined. `claim` records what the relay says about itself while `verified` records local probe conclusions — a matching model name is not cryptographic proof of identity. Full boundaries: [LIMITS.md](LIMITS.md); agent execution rules: [AGENTS.md](AGENTS.md).
+The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass-rate denominator covers only `pass+fail`; timeouts, rate limits and truncation are counted separately as undetermined. Incomplete or evidence-insufficient findings are classified separately as `incomplete` — visible in CLI, HTML, and JSON counts, but **excluded from risk level and score**; only findings backed by confirmed anomalous evidence drive risk. `claim` records what the relay says about itself while `verified` records local probe conclusions — a matching model name is not cryptographic proof of identity. Full boundaries: [LIMITS.md](LIMITS.md); agent execution rules: [AGENTS.md](AGENTS.md).
 
 ## CLI reference
 
 | Flag | Effect |
 |------|--------|
+| `--version` | Show version number |
 | `--base-url URL` | Relay endpoint to audit (required, or interactive mode) |
 | `--model NAME` | Audit one specific model (omit to auto-pick the strongest) |
 | `--compare MODEL` | Add a model to the side-by-side comparison (repeatable) |
@@ -141,6 +146,8 @@ The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass
 | `RELAY_API_KEY` | Key for the audited relay (preferred over `--key`) |
 | `RELAY_AUDIT_REPORTS_DIR` | Override the report persistence directory |
 | `RELAY_AUDIT_REPORT_TTL_DAYS` | Days before old reports auto-clean (`0` disables) |
+| `RELAY_AUDIT_SUS_URL` | Custom download URL for the suspicious-model ruleset (defaults to this repo's `master` branch) |
+| `RELAY_AUDIT_DATA_DIR` | Override the ruleset cache directory (default `%LOCALAPPDATA%\relay-audit` on Windows, `~/.relay_audit` on Linux/macOS) |
 
 ## Output
 

@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-pytest-brightgreen" alt="pytest" />
+  <img src="https://img.shields.io/badge/tests-639%20passed-brightgreen" alt="639 项自动化测试通过" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -35,13 +35,15 @@ flowchart LR
     J --> L
 ```
 
-## 示例报告
+## 示例报告与报告台
 
-对本地 mock 服务（模拟真实中转站）跑完整扫描生成的报告界面——风险等级、评分、通过率、关键问题与失败测试一目了然：
+对本地 mock 服务（模拟真实中转站）跑完整扫描生成的 `v2.3.8` 报告界面（四态判定、证据不足独立分栏、风险等级、评分与探针明细）以及内置 `--serve` 历史报告浏览台：
 
-| HTML 可视化报告（低风险样例） |
-| :---: |
-| <img src="docs/screenshots/report-sample.png" alt="Relay Audit 示例报告" width="820" /> |
+| HTML 可视化审计报告（v2.3.8 实测） | 历史报告浏览台（`--serve` / 桌面报告台） |
+| :---: | :---: |
+| <img src="docs/screenshots/report-sample.png" alt="Relay Audit 示例报告" width="100%" /> | <img src="docs/screenshots/serve-dashboard.png" alt="Relay Audit 历史报告浏览台" width="100%" /> |
+
+> 以上截图可通过 `python scripts/capture_screenshots.py` 一键重新生成（自动拉起内置 `mock_relay.py` 执行真实扫描，使用临时报告目录）。
 
 ## 功能特性
 
@@ -125,6 +127,17 @@ relay-audit
 并发检测结束后输出 rich「多模型对比」汇总表，按模型一行列出风险等级、高中低危数量、通过率与平均延迟，多个模型的表现一览无余。
 
 Windows 下也可直接运行仓库中的 `relay_audit.bat`。
+
+### 原生桌面报告台（Windows，可选）
+
+如果希望以独立程序窗口浏览历史 HTML/JSON 审计报告（不依赖浏览器标签页），可编译原生 WebView2 桌面报告台：
+
+```powershell
+.\scripts\build-desktop.ps1                     # 生成 desktop-app\Relay Audit.exe
+.\scripts\build-desktop.ps1 -DesktopShortcut    # 同时在桌面创建快捷方式
+```
+
+双击 `desktop-app\Relay Audit.exe` 即可打开独立桌面窗口浏览历史报告；点击「查看报告」会在应用内独立子窗口打开完整 HTML 报告，关闭主窗口时自动停止后台服务进程。
 
 ### 退出码
 

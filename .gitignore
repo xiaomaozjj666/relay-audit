@@ -39,3 +39,6 @@ coverage.xml
 .ruff_cache/
 # 项目级 agent 执行纪律必须入库，覆盖用户全局忽略规则
 !AGENTS.md
+
+# 本地编译生成的 Windows 桌面应用产物（通过 scripts/build-desktop.ps1 生成）
+desktop-app/
