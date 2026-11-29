@@ -6,35 +6,47 @@ cd /d "%~dp0"
 set "EXIT_CODE=0"
 set "RAN=0"
 
-:: Method 1: Use installed relay-audit command
-where relay-audit >nul 2>nul
-if !ERRORLEVEL! EQU 0 (
-    relay-audit %*
+:: Method 1: Prefer project .venv Python with repo source on PYTHONPATH
+if exist "%~dp0.venv\Scripts\python.exe" (
+    set "PYTHONPATH=%~dp0;%PYTHONPATH%"
+    "%~dp0.venv\Scripts\python.exe" -m relay_audit %*
     set "EXIT_CODE=!ERRORLEVEL!"
     set "RAN=1"
 )
 
-:: Method 2: Fallback to py launcher
+:: Method 2: Use installed relay-audit command
+if !RAN! EQU 0 (
+    where relay-audit >nul 2>nul
+    if !ERRORLEVEL! EQU 0 (
+        relay-audit %*
+        set "EXIT_CODE=!ERRORLEVEL!"
+        set "RAN=1"
+    )
+)
+
+:: Method 3: Fallback to py launcher
 if !RAN! EQU 0 (
     where py >nul 2>nul
     if !ERRORLEVEL! EQU 0 (
+        set "PYTHONPATH=%~dp0;%PYTHONPATH%"
         py -m relay_audit %*
         set "EXIT_CODE=!ERRORLEVEL!"
         set "RAN=1"
     )
 )
 
-:: Method 3: Fallback to python command
+:: Method 4: Fallback to python command
 if !RAN! EQU 0 (
     where python >nul 2>nul
     if !ERRORLEVEL! EQU 0 (
+        set "PYTHONPATH=%~dp0;%PYTHONPATH%"
         python -m relay_audit %*
         set "EXIT_CODE=!ERRORLEVEL!"
         set "RAN=1"
     )
 )
 
-:: Method 4: Try common Python install paths
+:: Method 5: Try common Python install paths
 if !RAN! EQU 0 (
     for %%P in (
         "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
@@ -45,6 +57,7 @@ if !RAN! EQU 0 (
         "C:\Python312\python.exe"
     ) do (
         if !RAN! EQU 0 if exist "%%~P" (
+            set "PYTHONPATH=%~dp0;%PYTHONPATH%"
             "%%~P" -m relay_audit %*
             set "EXIT_CODE=!ERRORLEVEL!"
             set "RAN=1"
