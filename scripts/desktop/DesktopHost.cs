@@ -204,6 +204,152 @@ namespace DesktopHost
         }
     }
 
+    internal static class NativeWindowHelper
+    {
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int SW_RESTORE = 9;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd,
+            int attr,
+            ref int attrValue,
+            int attrSize);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        public static void ApplyDarkTitleBar(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            try
+            {
+                int useDark = 1;
+                int hr = DwmSetWindowAttribute(
+                    handle,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    ref useDark,
+                    sizeof(int));
+                if (hr != 0)
+                {
+                    DwmSetWindowAttribute(
+                        handle,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+                        ref useDark,
+                        sizeof(int));
+                }
+            }
+            catch
+            {
+                // Older Windows versions or DWM disabled: ignore safely
+            }
+        }
+
+        public static string GetWindowHandleFilePath()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                AppSpec.AppSlug,
+                "window.hwnd");
+        }
+
+        public static void WriteWindowHandle(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            try
+            {
+                string path = GetWindowHandleFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string content = string.Format("{0}:{1}", Process.GetCurrentProcess().Id, handle.ToInt64());
+                File.WriteAllText(path, content, Encoding.ASCII);
+            }
+            catch { }
+        }
+
+        public static void CleanupWindowHandle()
+        {
+            try
+            {
+                string path = GetWindowHandleFilePath();
+                if (!File.Exists(path)) return;
+                string text = File.ReadAllText(path, Encoding.ASCII).Trim();
+                string[] parts = text.Split(':');
+                int filePid;
+                if (parts.Length == 2 &&
+                    int.TryParse(parts[0], out filePid) &&
+                    filePid == Process.GetCurrentProcess().Id)
+                {
+                    File.Delete(path);
+                }
+            }
+            catch { }
+        }
+
+        public static bool TryActivateExistingInstance()
+        {
+            string path = GetWindowHandleFilePath();
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        string text = File.ReadAllText(path, Encoding.ASCII).Trim();
+                        string[] parts = text.Split(':');
+                        uint expectedPid;
+                        long hwndVal;
+                        if (parts.Length == 2 &&
+                            uint.TryParse(parts[0], out expectedPid) &&
+                            long.TryParse(parts[1], out hwndVal) &&
+                            expectedPid != 0 &&
+                            hwndVal != 0)
+                        {
+                            IntPtr hwnd = new IntPtr(hwndVal);
+                            if (IsWindow(hwnd))
+                            {
+                                uint actualPid;
+                                GetWindowThreadProcessId(hwnd, out actualPid);
+                                if (actualPid == expectedPid)
+                                {
+                                    if (IsIconic(hwnd))
+                                    {
+                                        ShowWindow(hwnd, SW_RESTORE);
+                                    }
+                                    SetForegroundWindow(hwnd);
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (attempt < 9)
+                {
+                    Thread.Sleep(100);
+                }
+            }
+            return false;
+        }
+    }
+
     internal sealed class ChildWebViewForm : Form
     {
         private readonly WebView2 _webView;
@@ -232,9 +378,15 @@ namespace DesktopHost
             Height = Math.Min(860, Math.Max(640, (int)(area.Height * 0.84)));
             BackColor = ColorTranslator.FromHtml(AppSpec.ThemeBgHex);
 
-            _webView = new WebView2 { Dock = DockStyle.Fill };
+            _webView = new WebView2 { Dock = DockStyle.Fill, Visible = false };
             Controls.Add(_webView);
             Load += OnFormLoad;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeWindowHelper.ApplyDarkTitleBar(Handle);
         }
 
         private async void OnFormLoad(object sender, EventArgs e)
@@ -242,6 +394,7 @@ namespace DesktopHost
             try
             {
                 await _webView.EnsureCoreWebView2Async(_env);
+                _webView.DefaultBackgroundColor = ColorTranslator.FromHtml(AppSpec.ThemeBgHex);
                 _webView.CoreWebView2.DocumentTitleChanged += (s, args) =>
                 {
                     string t = _webView.CoreWebView2.DocumentTitle;
@@ -264,6 +417,7 @@ namespace DesktopHost
                         }
                     }
                 };
+                _webView.Visible = true;
                 _webView.CoreWebView2.Navigate(_initialUrl);
             }
             catch (Exception ex)
@@ -280,6 +434,7 @@ namespace DesktopHost
         private readonly bool _powerMode;
         private readonly bool _smokeTest;
         private readonly string _smokeOutputPath;
+        private readonly bool _registerSingleInstance;
 
         private readonly Panel _splashPanel;
         private readonly Label _titleLabel;
@@ -303,12 +458,18 @@ namespace DesktopHost
         private bool _webViewConfigured = false;
         public int ExitCode { get; private set; }
 
-        public MainWindow(string projectRoot, bool powerMode, bool smokeTest, string smokeOutputPath)
+        public MainWindow(
+            string projectRoot,
+            bool powerMode,
+            bool smokeTest,
+            string smokeOutputPath,
+            bool registerSingleInstance)
         {
             _projectRoot = projectRoot;
             _powerMode = powerMode;
             _smokeTest = smokeTest;
             _smokeOutputPath = smokeOutputPath;
+            _registerSingleInstance = registerSingleInstance;
             ExitCode = 0;
 
             string title = AppSpec.WindowTitle;
@@ -873,9 +1034,23 @@ namespace DesktopHost
             }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeWindowHelper.ApplyDarkTitleBar(Handle);
+            if (_registerSingleInstance)
+            {
+                NativeWindowHelper.WriteWindowHandle(Handle);
+            }
+        }
+
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             _shuttingDown = true;
+            if (_registerSingleInstance)
+            {
+                NativeWindowHelper.CleanupWindowHandle();
+            }
             StopServer();
         }
     }
@@ -921,6 +1096,7 @@ namespace DesktopHost
 
             bool powerMode = false;
             bool smokeTest = false;
+            bool newWindow = false;
             string smokeOutput = null;
 
             for (int i = 0; i < args.Length; i++)
@@ -934,20 +1110,77 @@ namespace DesktopHost
                 {
                     smokeTest = true;
                 }
+                else if (string.Equals(a, "--new-window", StringComparison.OrdinalIgnoreCase))
+                {
+                    newWindow = true;
+                }
                 else if (a.StartsWith("--smoke-output=", StringComparison.OrdinalIgnoreCase))
                 {
                     smokeOutput = a.Substring("--smoke-output=".Length);
                 }
             }
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-
-            string root = ResolveProjectRoot();
-            using (var win = new MainWindow(root, powerMode, smokeTest, smokeOutput))
+            Mutex singleInstanceMutex = null;
+            bool ownsMutex = false;
+            if (!smokeTest && !newWindow)
             {
-                Application.Run(win);
-                return win.ExitCode;
+                bool createdNew;
+                singleInstanceMutex = new Mutex(
+                    true,
+                    "Local\\XiaomaoDesktopHost_" + AppSpec.AppSlug,
+                    out createdNew);
+                if (createdNew)
+                {
+                    ownsMutex = true;
+                }
+                else
+                {
+                    try
+                    {
+                        if (singleInstanceMutex.WaitOne(0, false))
+                        {
+                            ownsMutex = true;
+                        }
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        ownsMutex = true;
+                    }
+                    if (!ownsMutex)
+                    {
+                        NativeWindowHelper.TryActivateExistingInstance();
+                        singleInstanceMutex.Dispose();
+                        return 0;
+                    }
+                }
+            }
+
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                string root = ResolveProjectRoot();
+                using (var win = new MainWindow(root, powerMode, smokeTest, smokeOutput, ownsMutex))
+                {
+                    Application.Run(win);
+                    return win.ExitCode;
+                }
+            }
+            finally
+            {
+                if (ownsMutex)
+                {
+                    NativeWindowHelper.CleanupWindowHandle();
+                }
+                if (singleInstanceMutex != null)
+                {
+                    if (ownsMutex)
+                    {
+                        try { singleInstanceMutex.ReleaseMutex(); } catch { }
+                    }
+                    singleInstanceMutex.Dispose();
+                }
             }
         }
     }

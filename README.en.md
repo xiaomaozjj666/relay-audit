@@ -74,7 +74,7 @@ relay-audit --base-url https://api.example.com
 
 Run `relay-audit` with no arguments for an interactive mode: it masks key input, fetches the model list, auto-picks the top models, and runs concurrent scans.
 
-On Windows, you can also build a native WebView2 desktop report viewer (`desktop-app\Relay Audit.exe`, no console window or browser tab) via `.\scripts\build-desktop.ps1` (pass `-DesktopShortcut` to add a Desktop shortcut).
+On Windows, you can also build a native WebView2 desktop report viewer (`desktop-app\Relay Audit.exe`, no console window or browser tab; supports Windows 11 dark title bar and single-instance activation, or `--new-window` for an extra window) via `.\scripts\build-desktop.ps1` (pass `-DesktopShortcut` to add a Desktop shortcut).
 
 Want to try the full workflow without a real key? Spin up the bundled mock relay:
 
@@ -176,6 +176,7 @@ relay-audit --base-url https://api.example.com --model gpt-4o --snapshot
 relay-audit-benchmark capture scan_20261025.json --out ./bench
 relay-audit-benchmark compare ./bench/a.json ./bench/b.json --json
 relay-audit-benchmark history ./bench
+relay-audit-benchmark trends ./bench
 ```
 
 The comparison reports pass→fail / fail→pass transitions with an exact McNemar p-value, risk-level and high-count changes (a rise is always `regressed`), returned-model drift, and median/p95 latency changes. Verdicts are `stable`, `improved`, `changed`, `regressed` (exit 1) and `incomparable` (exit 2). Full format and CI recipe: [docs/benchmark.md](docs/benchmark.md) (Chinese).

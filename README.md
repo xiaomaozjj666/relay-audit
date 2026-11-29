@@ -137,7 +137,7 @@ Windows 下也可直接运行仓库中的 `relay_audit.bat`。
 .\scripts\build-desktop.ps1 -DesktopShortcut    # 同时在桌面创建快捷方式
 ```
 
-双击 `desktop-app\Relay Audit.exe` 即可打开独立桌面窗口浏览历史报告；点击「查看报告」会在应用内独立子窗口打开完整 HTML 报告，关闭主窗口时自动停止后台服务进程。
+双击 `desktop-app\Relay Audit.exe` 即可打开独立桌面窗口浏览历史报告（支持 Windows 11 深色标题栏与单实例窗口唤起，传入 `--new-window` 可多开窗口）；点击「查看报告」会在应用内独立子窗口打开完整 HTML 报告，关闭主窗口时自动停止后台服务进程。
 
 ### 退出码
 
@@ -353,12 +353,15 @@ relay_audit/
 ├── analysis.py       # 分析检测逻辑（错误诊断、稳定性、并发等）
 ├── client.py         # OpenAI API 异步客户端
 ├── scanner.py        # 测试编排与执行
+├── adversarial.py    # 对抗 fixture 门禁（false-acceptance / 误报检验）
+├── audit_bundle.py   # 可复核审计证据包（哈希链与离线复核）
 ├── calibrate.py      # 检测有效性校准（混淆矩阵 / 精确率 / 召回率）
 ├── benchmark.py      # 纵向基准（快照 / 配对比较 / McNemar / 模型漂移）
 ├── reporter.py       # 报告生成（HTML / 终端 / JSON）
 ├── serve.py          # 报告浏览 Web 服务器
 └── data/
-    └── sus_patterns.json  # 内置可疑模型名规则数据
+    ├── audit_fixtures.json  # 内置对抗 fixture 样本
+    └── sus_patterns.json    # 内置可疑模型名规则数据
 ```
 
 ## 开发

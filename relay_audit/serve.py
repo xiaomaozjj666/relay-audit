@@ -65,7 +65,7 @@ def persist_result(result: Any, base_url: str) -> str:
     # 仅保留安全字符（Windows 文件名不允许 ? & * 等）
     safe_url = re.sub(r"[^A-Za-z0-9._-]", "_", base_url)[:40]
     # 加入 URL 哈希，避免同前缀 URL 的文件名碰撞覆盖
-    digest = hashlib.sha1(base_url.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha1(base_url.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     filename = f"scan_{ts}_{msec}_{digest}_{safe_url}.json"
     filepath = REPORTS_DIR / filename
     n = 1

@@ -32,6 +32,7 @@ def test_reports_dir_env_override(monkeypatch, tmp_path) -> None:
 
 
 def test_reports_dir_win32(monkeypatch) -> None:
+    monkeypatch.delenv("RELAY_AUDIT_REPORTS_DIR", raising=False)
     monkeypatch.setattr(relay_audit.sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\test\AppData\Local")
     assert _default_reports_dir() == (
@@ -40,12 +41,14 @@ def test_reports_dir_win32(monkeypatch) -> None:
 
 
 def test_reports_dir_posix(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("RELAY_AUDIT_REPORTS_DIR", raising=False)
     monkeypatch.setattr(relay_audit.sys, "platform", "linux")
     monkeypatch.setattr(relay_audit.Path, "home", lambda: tmp_path)
     assert _default_reports_dir() == tmp_path / ".relay_audit" / "reports"
 
 
 def test_reports_dir_win32_no_localappdata(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("RELAY_AUDIT_REPORTS_DIR", raising=False)
     monkeypatch.setattr(relay_audit.sys, "platform", "win32")
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setattr(relay_audit.Path, "home", lambda: tmp_path)
