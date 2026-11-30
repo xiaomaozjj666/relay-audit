@@ -625,3 +625,54 @@ def test_stream_non_2xx_oversized_body_notes_truncation() -> None:
     assert r.status == 403
     assert "HTTP 403" in r.error
     assert "响应超限截断" in r.error
+
+
+def test_chat_stream_overall_deadline_stops_trickle_stream() -> None:
+    """慢速滴流（每次只发 1 行但总时长超 timeout）触发整体超时，不会被无限挂起。"""
+
+    class TrickleStreamResp:
+        status_code = 200
+
+        async def aiter_lines(self):
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+                yield 'data: {"choices":[{"delta":{"content":"x"}}]}'
+                yield ""
+
+    class TrickleCM:
+        async def __aenter__(self):
+            return TrickleStreamResp()
+
+        async def __aexit__(self, *a):
+            pass
+
+    class TrickleClient:
+        def stream(self, *a, **k):
+            return TrickleCM()
+
+    client = ApiClient.__new__(ApiClient)
+    client.base = "https://fake.test"
+    client.headers = {}
+    client.timeout = 0.08
+    client._client = TrickleClient()
+    r = _run(client.chat_stream("m", [{"role": "user", "content": "hi"}]))
+    assert not r.ok
+    assert r.error == "stream timeout"
+
+
+def test_list_models_preserves_status_and_headers_on_non_json_body() -> None:
+    """/v1/models 返回非 JSON 的 401/502（如 nginx/CF 页面）必须保留真实状态码与响应头。"""
+
+    def handler(request):
+        return httpx.Response(
+            401,
+            text="<html><body>401 Unauthorized</body></html>",
+            headers={"server": "nginx", "cf-ray": "ray-401"},
+        )
+
+    status, models, parsed, _, headers = _run(_mk_client(handler).list_models())
+    assert status == 401
+    assert models == []
+    assert "401 Unauthorized" in parsed["error"]
+    assert headers["server"] == "nginx"
+    assert headers["cf-ray"] == "ray-401"

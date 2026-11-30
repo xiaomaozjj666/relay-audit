@@ -550,3 +550,17 @@ def test_run_scan_auth_fail_dedup(fake) -> None:
     assert len(auth) == 1
     assert auth[0].severity == Severity.CRITICAL
     assert all(f.severity.rank >= auth[0].severity.rank for f in result.findings[:1])
+
+
+def test_run_scan_sanitizes_poisoned_model_created(fake) -> None:
+    """/v1/models 返回非数字 created 字段时安全规范为 int，不污染 ModelInfo。"""
+    fake.list_models_result = (
+        200,
+        [{"id": "gpt-4o", "created": "bad-ts"}, {"id": "claude-3", "created": True}],
+        {"data": []},
+        0.01,
+        {},
+    )
+    result = _scan(_cfg(smoke=True))
+    assert [m.created for m in result.models] == [0, 0]
+    assert all(type(m.created) is int for m in result.models)

@@ -135,9 +135,15 @@ class ChatResult:
     @property
     def tokens_per_second(self) -> float:
         """每秒 token 数。毒数据防御（H1 纵深）：total_tokens 或
-        latency_ms 非数值时返回 0.0，绝不抛异常。"""
+        latency_ms 非数值（含 bool）时返回 0.0，绝不抛异常。"""
         total = self.usage.get("total_tokens") if self.usage else None
-        if isinstance(total, int) and isinstance(self.latency_ms, int) and self.latency_ms > 0:
+        if (
+            isinstance(total, int)
+            and not isinstance(total, bool)
+            and isinstance(self.latency_ms, int)
+            and not isinstance(self.latency_ms, bool)
+            and self.latency_ms > 0
+        ):
             return total / (self.latency_ms / 1000)
         return 0.0
 

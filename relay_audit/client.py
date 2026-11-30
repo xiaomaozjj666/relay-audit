@@ -470,7 +470,10 @@ class ApiClient:
         status = 0
         received = 0  # 已消费字符数（近似字节），防恶意超长流 OOM
         oversized = False
-        try:
+
+        async def _consume_stream() -> ChatResult | None:
+            nonlocal status, received, oversized
+            assert self._client is not None
             async with self._client.stream(
                 "POST", "/v1/chat/completions", content=data, timeout=timeout
             ) as r:
@@ -500,8 +503,9 @@ class ApiClient:
                     )
                 acc = _SseAccumulator()
                 async for raw_line in r.aiter_lines():
-                    response_hasher.update(raw_line.encode("utf-8") + b"\n")
-                    received += len(raw_line) + 1
+                    encoded = raw_line.encode("utf-8")
+                    response_hasher.update(encoded + b"\n")
+                    received += len(encoded) + 1
                     if received > _MAX_RESPONSE_BYTES:
                         # 停止读取：恶意超长流不应拖垮扫描进程
                         oversized = True
@@ -514,6 +518,12 @@ class ApiClient:
                     payload = acc.flush()
                     if payload is not None:
                         _apply_stream_payload(payload, state, t0)
+            return None
+
+        try:
+            early = await asyncio.wait_for(_consume_stream(), timeout=timeout)
+            if early is not None:
+                return early
         except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException):
             lat = time.perf_counter() - t0
             return ChatResult(
@@ -582,12 +592,18 @@ class ApiClient:
         assert self._client is not None
         t0 = time.perf_counter()
         try:
-            r, oversize = await _request_capped(self._client, "GET", "/v1/models")
+            r, oversize = await asyncio.wait_for(
+                _request_capped(self._client, "GET", "/v1/models"),
+                timeout=self.timeout,
+            )
             lat = time.perf_counter() - t0
             # 响应体超限：不解析直接拒绝（防御恶意超长模型列表）
             if oversize:
                 return r.status_code, [], {"error": oversize}, lat, {}
-            parsed = r.json() if r.text else {}
+            try:
+                parsed = r.json() if r.text else {}
+            except (json.JSONDecodeError, ValueError):
+                parsed = {"error": _extract_error_body(r.content)}
             models = parsed.get("data", []) if isinstance(parsed, dict) else []
             headers = {k: v for k, v in r.headers.items()}
             return (

@@ -19,7 +19,7 @@ from .analysis import (
     analyze_stability,
     model_alias_compatible,
 )
-from .client import ApiClient
+from .client import ApiClient, _safe_int
 from .models import ChatResult, Finding, ModelInfo, ScanConfig, ScanResult, Severity, Verdict
 from .patterns import EVIDENCE_CATEGORY, register_secret_keys, short
 
@@ -324,7 +324,7 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                         ModelInfo(
                             id=str(item.get("id", "")),
                             object=str(item.get("object", "")),
-                            created=item.get("created", 0) or 0,
+                            created=_safe_int(item.get("created") or 0),
                             owned_by=str(item.get("owned_by", "")),
                         )
                     )
@@ -806,11 +806,8 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                 if cm:
                     all_tasks.append(_run_compare(cm))
 
-        # ── 一次性并发执行所有任务 ──
-        chat_results: list[Any] = await asyncio.gather(*all_tasks, return_exceptions=True)
-
-        # 流式测试（单独处理 — chat_stream 不同于 chat，不走 _sem）
-        if config.stream and not config.smoke:
+        # 流式测试（与主测试并发执行，节省一轮完整流式 RTT）
+        async def _run_stream() -> tuple[ChatResult, bool]:
             try:
                 sr = await client.chat_stream(
                     config.model,
@@ -820,40 +817,39 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                 )
                 sr.name = "流式响应"
                 _progress(sr.name, sr)
-                results.append(sr)
-                findings.extend(_analyze_safe(sr, "quality"))
+                return sr, True
             except Exception as e:
-                _progress(
+                err_r = ChatResult(
                     "流式响应",
-                    ChatResult(
-                        "流式响应",
-                        config.model,
-                        False,
-                        0,
-                        0,
-                        "",
-                        str(e),
-                        {},
-                        "",
-                        0,
-                        str(e),
-                    ),
+                    config.model,
+                    False,
+                    0,
+                    0,
+                    "",
+                    str(e),
+                    {},
+                    "",
+                    0,
+                    str(e),
                 )
-                results.append(
-                    ChatResult(
-                        "流式响应",
-                        config.model,
-                        False,
-                        0,
-                        0,
-                        "",
-                        str(e),
-                        {},
-                        "",
-                        0,
-                        str(e),
-                    )
-                )
+                _progress("流式响应", err_r)
+                return err_r, False
+
+        # ── 一次性并发执行所有任务（含流式测试） ──
+        stream_out: tuple[ChatResult, bool] | None = None
+        if config.stream and not config.smoke:
+            chat_results, stream_out = await asyncio.gather(
+                asyncio.gather(*all_tasks, return_exceptions=True),
+                _run_stream(),
+            )
+        else:
+            chat_results = await asyncio.gather(*all_tasks, return_exceptions=True)
+
+        if stream_out is not None:
+            sr, stream_completed = stream_out
+            results.append(sr)
+            if stream_completed:
+                findings.extend(_analyze_safe(sr, "quality"))
 
         # ── 解包结果，分类收集稳定性/突发以供聚合分析 ──
         stab_lats: list[int] = []

@@ -337,12 +337,17 @@ def analyze_headers(headers: dict[str, str]) -> list[Finding]:
 # ═══════════════════════════════════════════════════════════════
 
 
+def _is_strict_int(value: object) -> bool:
+    """判断是否为纯整数（排除 bool，避免 isinstance(True, int) 误放行毒数据）。"""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding]:
     """分析 token 使用统计，检测计费异常。
 
-    毒数据防御（H1 纵深）：token 计数字段非 int（如恶意中转返回
-    字符串/列表/None）时按缺失处理跳过该项，并产出警告级发现
-    （伪造计费统计本身即可疑行为），绝不抛异常中断扫描。
+    毒数据防御（H1 纵深）：token 计数字段非 int（含 bool、字符串/列表/None）
+    时按缺失处理跳过该项，并产出警告级发现（伪造计费统计本身即可疑行为），
+    绝不抛异常中断扫描。
     """
     fs: list[Finding] = []
     if not usage:
@@ -361,7 +366,7 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
             ("completion_tokens", completion_raw),
             ("total_tokens", total_raw),
         )
-        if name in usage and not isinstance(val, int)
+        if name in usage and not _is_strict_int(val)
     ]
     if poisoned:
         fs.append(
@@ -374,10 +379,10 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
             )
         )
 
-    # 各字段参与算术前做类型守卫：非 int 视为缺失，跳过依赖它的判定
-    prompt = prompt_raw if isinstance(prompt_raw, int) else None
-    completion = completion_raw if isinstance(completion_raw, int) else None
-    total = total_raw if isinstance(total_raw, int) else None
+    # 各字段参与算术前做类型守卫：非纯 int 视为缺失，跳过依赖它的判定
+    prompt = prompt_raw if _is_strict_int(prompt_raw) else None
+    completion = completion_raw if _is_strict_int(completion_raw) else None
+    total = total_raw if _is_strict_int(total_raw) else None
 
     if (
         total is not None
@@ -559,7 +564,7 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
                 )
 
     # 时间戳异常
-    if isinstance(result.created, int) and result.created:
+    if _is_strict_int(result.created) and result.created:
         now = int(time.time())
         if result.created > now + 86400 or result.created < 1500000000:
             fs.append(

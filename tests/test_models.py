@@ -251,6 +251,8 @@ def test_tokens_per_second_poisoned_fields() -> None:
     assert _result(usage={"total_tokens": 10}, latency_ms="100").tokens_per_second == 0.0
     assert _result(usage={"total_tokens": None}, latency_ms=100).tokens_per_second == 0.0
     assert _result(usage={"total_tokens": [10]}, latency_ms=100).tokens_per_second == 0.0
+    assert _result(usage={"total_tokens": True}, latency_ms=100).tokens_per_second == 0.0
+    assert _result(usage={"total_tokens": 10}, latency_ms=True).tokens_per_second == 0.0
     # 合法值语义不变
     assert _result(usage={"total_tokens": 10}, latency_ms=1000).tokens_per_second == 10.0
     # to_dict 全程不抛（JSON 输出安全）

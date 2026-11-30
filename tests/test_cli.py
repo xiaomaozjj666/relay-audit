@@ -1278,3 +1278,19 @@ def test_main_argv_none_uses_sys_argv(monkeypatch) -> None:
     monkeypatch.setattr(cli, "execute_scan", fake_execute)
     assert cli.main(None) == 0
     assert captured["config"].base_url == "https://x"
+
+
+@pytest.mark.parametrize("bad_port", ["0", "-1", "65536", "70000"])
+def test_main_serve_invalid_port_returns_invalid_audit(bad_port: str) -> None:
+    """--serve 端口越界返回 invalid_audit (14)，而非 OverflowError 崩溃。"""
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--serve", bad_port])
+    assert e.value.code == 14
+
+
+@pytest.mark.parametrize("bad_timeout", ["0", "-5"])
+def test_main_invalid_timeout_returns_invalid_audit(bad_timeout: str) -> None:
+    """--timeout <= 0 返回 invalid_audit (14)，而非 httpx.Timeout 抛 ValueError。"""
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--base-url", "https://api.example.com", "--timeout", bad_timeout])
+    assert e.value.code == 14

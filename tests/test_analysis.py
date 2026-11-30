@@ -834,3 +834,14 @@ def test_analyze_concurrent_latency_spike() -> None:
     ]
     fs = analyze_concurrent(results)
     assert any("并发下延迟上升" in f.title for f in fs)
+
+
+def test_analyze_usage_and_created_reject_bool_poison() -> None:
+    """H1 纵深：bool 是 int 子类，usage token 与 created 均须拒绝 bool 投毒。"""
+    r = _r(
+        usage={"prompt_tokens": True, "completion_tokens": False, "total_tokens": True},
+        created=True,  # type: ignore[arg-type]
+    )
+    fs = analyze_chat(r)
+    assert any(f.title == "Token 统计字段类型异常" for f in fs)
+    assert not any(f.title == "时间戳可疑" for f in fs)

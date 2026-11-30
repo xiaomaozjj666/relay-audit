@@ -402,6 +402,17 @@ def _generate_recommendations(result: ScanResult) -> tuple[str, int]:
     return f'<ul class="rec-list">{items}</ul>', len(recs)
 
 
+_SVG_FAVICON = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+    "%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E"
+    "%3Cstop offset='0%25' stop-color='%234f46e5'/%3E"
+    "%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E"
+    "%3Cpath d='M32 4L8 14v16c0 15.2 10.2 28.4 24 32 13.8-3.6 24-16.8 24-32V14L32 4z' fill='url(%23g)'/%3E"
+    "%3Cpath d='M22 33l7 7 14-16' fill='none' stroke='%23fff' stroke-width='5.5' "
+    "stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+)
+
+
 def generate_html(result: ScanResult) -> str:
     """精简紧凑式报告 — 聚焦关键问题"""
     base_url, model, risk = (
@@ -458,7 +469,8 @@ def generate_html(result: ScanResult) -> str:
             f'<tr class="sev-{sc}">'
             f'<td><span class="tag tag-{sc}">{esc(sv)}</span></td>'
             f'<td><span class="cat cat-{esc(f.category)}">{cc}</span></td>'
-            f'<td><div class="finding-title">{esc(f.title)}{model_tag}</div>'
+            f'<td><div class="finding-head"><div class="finding-title">{esc(f.title)}{model_tag}</div>'
+            f'<button type="button" class="copy-btn" data-copy-finding="1" aria-label="复制该条发现" title="复制发现">复制</button></div>'
             f'<div class="finding-detail">{esc(f.detail)}{reason}</div></td>'
             f"</tr>\n"
         )
@@ -512,7 +524,9 @@ def generate_html(result: ScanResult) -> str:
         if row_cls in ("fail", "pending") and r.error:
             err_detail = (
                 f'<details class="err-detail"><summary>证据/错误详情</summary>'
-                f"<code>{esc(r.error)}</code></details>"
+                f'<div class="err-code-wrap"><code>{esc(r.error)}</code>'
+                f'<button type="button" class="copy-btn" data-copy-code="1" aria-label="复制错误证据" title="复制证据">复制</button>'
+                f"</div></details>"
             )
         tps = f"{r.tokens_per_second:.1f}" if r.tokens_per_second else "-"
         model_ret = esc(r.model_ret) if r.model_ret else "-"
@@ -543,28 +557,102 @@ def generate_html(result: ScanResult) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/svg+xml" href="{_SVG_FAVICON}">
 <title>Relay Audit | {esc(base_url)}</title>
 <style>
 :root {{
   --bg: #f8fafc;
   --card: #ffffff;
+  --surface: #f1f5f9;
+  --surface-soft: #f8fafc;
   --text: #0f172a;
-  --muted: #64748b;
+  --muted: #475569;
+  --subtle: #64748b;
   --border: #e2e8f0;
+  --row-border: #f1f5f9;
   --red: #dc2626;
+  --red-bg: #fef2f2;
+  --red-border: #fecaca;
   --amber: #d97706;
+  --amber-bg: #fffbeb;
   --green: #059669;
+  --green-bg: #f0fdf4;
   --blue: #2563eb;
+  --blue-bg: #eff6ff;
+  --stream-bg: #dbeafe;
+  --purple: #7c3aed;
+  --fail-row: #fef2f2;
+  --pending-row: #fffbeb;
+  --focus: #4f46e5;
   --radius: 8px;
 }}
+@media (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) {{
+    --bg: #0f172a;
+    --card: #1e293b;
+    --surface: #273449;
+    --surface-soft: #162033;
+    --text: #f1f5f9;
+    --muted: #cbd5e1;
+    --subtle: #94a3b8;
+    --border: #334155;
+    --row-border: #273449;
+    --red: #f87171;
+    --red-bg: rgba(220,38,38,.18);
+    --red-border: rgba(248,113,113,.38);
+    --amber: #fbbf24;
+    --amber-bg: rgba(217,119,6,.18);
+    --green: #34d399;
+    --green-bg: rgba(5,150,105,.18);
+    --blue: #60a5fa;
+    --blue-bg: rgba(37,99,235,.2);
+    --stream-bg: rgba(59,130,246,.24);
+    --purple: #a78bfa;
+    --fail-row: rgba(220,38,38,.14);
+    --pending-row: rgba(217,119,6,.14);
+    --focus: #818cf8;
+  }}
+}}
+:root[data-theme="dark"] {{
+  --bg: #0f172a;
+  --card: #1e293b;
+  --surface: #273449;
+  --surface-soft: #162033;
+  --text: #f1f5f9;
+  --muted: #cbd5e1;
+  --subtle: #94a3b8;
+  --border: #334155;
+  --row-border: #273449;
+  --red: #f87171;
+  --red-bg: rgba(220,38,38,.18);
+  --red-border: rgba(248,113,113,.38);
+  --amber: #fbbf24;
+  --amber-bg: rgba(217,119,6,.18);
+  --green: #34d399;
+  --green-bg: rgba(5,150,105,.18);
+  --blue: #60a5fa;
+  --blue-bg: rgba(37,99,235,.2);
+  --stream-bg: rgba(59,130,246,.24);
+  --purple: #a78bfa;
+  --fail-row: rgba(220,38,38,.14);
+  --pending-row: rgba(217,119,6,.14);
+  --focus: #818cf8;
+}}
 * {{ margin:0; padding:0; box-sizing:border-box }}
+html, body {{ max-width: 100%; overflow-x: hidden }}
 body {{
   background: var(--bg);
   font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   color: var(--text);
   padding: 16px 12px;
-  max-width: 920px;
+  max-width: 960px;
   margin: 0 auto;
+}}
+:focus-visible {{
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }}
 .card {{
   background: var(--card);
@@ -572,6 +660,7 @@ body {{
   border-radius: var(--radius);
   padding: 16px;
   margin-bottom: 12px;
+  min-width: 0;
 }}
 h2 {{
   font-size: 13px;
@@ -583,9 +672,10 @@ h2 {{
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }}
 h2 .count {{
-  background: #f1f5f9;
+  background: var(--surface);
   color: var(--muted);
   font-size: 11px;
   padding: 1px 7px;
@@ -616,10 +706,11 @@ h2 .count {{
   font-weight: 800;
   line-height: 1;
   min-width: 50px;
+  font-variant-numeric: tabular-nums;
 }}
-.score-label {{ font-size: 10px; color: var(--muted); text-align: center }}
+.score-label {{ font-size: 10px; color: var(--subtle); text-align: center }}
 .pass-info {{ flex: 1; min-width: 150px }}
-.pass-label {{ font-size: 12px; color: var(--muted); margin-bottom: 4px }}
+.pass-label {{ font-size: 12px; color: var(--muted); margin-bottom: 4px; overflow-wrap: anywhere }}
 .pass-value {{ font-size: 15px; font-weight: 600 }}
 .pass-bar-sm {{ height: 4px; background: var(--border); border-radius: 2px; margin-top: 4px; overflow: hidden }}
 .pass-fill-sm {{ height: 4px; border-radius: 2px; background: var(--green) }}
@@ -628,8 +719,90 @@ h2 .count {{
   color: var(--muted);
   margin-left: auto;
   text-align: right;
+  min-width: 0;
+  max-width: 100%;
 }}
-.url-text {{ font-size: 12px; color: var(--muted); word-break: break-all; margin-bottom: 2px }}
+.url-row {{
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 2px;
+  min-width: 0;
+}}
+.url-text {{ font-size: 12px; color: var(--text); font-weight: 600; word-break: break-all; overflow-wrap: anywhere }}
+.toolbar {{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+}}
+.filter-input-wrap {{
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+}}
+#reportFilter {{
+  width: 100%;
+  padding: 6px 28px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  min-width: 0;
+}}
+#reportFilter::placeholder {{ color: var(--subtle) }}
+#reportFilter:focus {{ border-color: var(--focus) }}
+.filter-clear {{
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  display: none;
+}}
+.filter-clear.show {{ display: inline-flex; align-items: center }}
+.filter-clear:hover {{ color: var(--text); background: var(--surface) }}
+.chip-group {{ display: flex; gap: 4px; flex-wrap: wrap }}
+.tool-btn {{
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}}
+.tool-btn:hover {{ border-color: var(--focus); color: var(--text) }}
+.tool-btn[aria-pressed="true"] {{ background: var(--focus); border-color: var(--focus); color: #fff }}
+.copy-btn {{
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.4;
+  white-space: nowrap;
+}}
+.copy-btn:hover {{ border-color: var(--focus); color: var(--text) }}
 .stats-row {{
   display: flex;
   gap: 8px;
@@ -645,19 +818,19 @@ h2 .count {{
   align-items: center;
   gap: 5px;
 }}
-.stat-pill-high {{ background: #fef2f2; color: var(--red) }}
-.stat-pill-med {{ background: #fffbeb; color: var(--amber) }}
-.stat-pill-low {{ background: #eff6ff; color: var(--blue) }}
-.stat-pill-info {{ background: #f1f5f9; color: var(--muted) }}
-.stat-pill-ok {{ background: #f0fdf4; color: var(--green) }}
-.stat-pill-num {{ font-size: 15px; font-weight: 700 }}
+.stat-pill-high {{ background: var(--red-bg); color: var(--red) }}
+.stat-pill-med {{ background: var(--amber-bg); color: var(--amber) }}
+.stat-pill-low {{ background: var(--blue-bg); color: var(--blue) }}
+.stat-pill-info {{ background: var(--surface); color: var(--muted) }}
+.stat-pill-ok {{ background: var(--green-bg); color: var(--green) }}
+.stat-pill-num {{ font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums }}
 details {{ margin-top: 8px }}
 summary {{
   cursor: pointer;
   font-size: 12px;
   color: var(--muted);
   padding: 6px 10px;
-  background: #f8fafc;
+  background: var(--surface-soft);
   border-radius: 4px;
   list-style: none;
   user-select: none;
@@ -670,14 +843,21 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 .rec-list li {{
   padding: 7px 10px;
   margin: 3px 0;
-  background: #f8fafc;
+  background: var(--surface-soft);
   border-left: 3px solid var(--blue);
   border-radius: 0 4px 4px 0;
   font-size: 12px;
+  overflow-wrap: anywhere;
+}}
+.table-wrap {{
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }}
 .tb {{ width: 100%; border-collapse: collapse; font-size: 12px }}
 .tb th {{
-  background: #f8fafc;
+  background: var(--surface-soft);
   font-weight: 600;
   color: var(--muted);
   font-size: 10px;
@@ -689,9 +869,11 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   white-space: nowrap;
 }}
 .tb td {{
-  padding: 5px 8px;
-  border-bottom: 1px solid #f1f5f9;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--row-border);
   word-break: break-word;
+  overflow-wrap: anywhere;
+  vertical-align: top;
 }}
 .tb tr:last-child td {{ border-bottom: none }}
 .sev-critical td:first-child {{ border-left: 3px solid #991b1b }}
@@ -699,13 +881,14 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 .sev-medium td:first-child {{ border-left: 3px solid var(--amber) }}
 .sev-low td:first-child {{ border-left: 3px solid var(--blue) }}
 .sev-info td:first-child {{ border-left: 3px solid #94a3b8 }}
-.t-fail td {{ background: #fef2f2 }}
-.t-pending td {{ background: #fffbeb }}
-.finding-title {{ font-weight: 600; font-size: 12px; margin-bottom: 1px }}
-.finding-detail {{ font-size: 11px; color: var(--muted) }}
+.t-fail td {{ background: var(--fail-row) }}
+.t-pending td {{ background: var(--pending-row) }}
+.finding-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }}
+.finding-title {{ font-weight: 600; font-size: 12px; margin-bottom: 2px; min-width: 0 }}
+.finding-detail {{ font-size: 11px; color: var(--muted); overflow-wrap: anywhere }}
 .model-tag {{
   display: inline-block;
-  background: #eff6ff;
+  background: var(--blue-bg);
   color: var(--blue);
   font-size: 9px;
   padding: 0 5px;
@@ -723,10 +906,10 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   white-space: nowrap;
 }}
 .tag-critical {{ background: #991b1b }}
-.tag-high {{ background: var(--red) }}
-.tag-medium {{ background: var(--amber) }}
-.tag-low {{ background: var(--blue) }}
-.tag-info {{ background: #94a3b8 }}
+.tag-high {{ background: #dc2626 }}
+.tag-medium {{ background: #d97706 }}
+.tag-low {{ background: #2563eb }}
+.tag-info {{ background: #64748b }}
 .cat {{
   display: inline-block;
   padding: 1px 5px;
@@ -735,21 +918,21 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   font-weight: 600;
   white-space: nowrap;
 }}
-.cat-security {{ background: #fef2f2; color: var(--red) }}
-.cat-identity {{ background: #fffbeb; color: var(--amber) }}
-.cat-quality {{ background: #eff6ff; color: var(--blue) }}
-.cat-performance {{ background: #f0fdf4; color: var(--green) }}
-.cat-model {{ background: #eff6ff; color: var(--blue) }}
-.cat-general {{ background: #f1f5f9; color: var(--muted) }}
-.cat-incomplete {{ background: #f1f5f9; color: var(--muted) }}
-.s-ok {{ color: var(--green); font-weight: 700; font-size: 11px }}
-.s-fail {{ color: var(--red); font-weight: 700; font-size: 11px }}
-.s-refused {{ color: #94a3b8; font-weight: 700; font-size: 11px }}
-.s-inconclusive {{ color: var(--amber); font-weight: 700; font-size: 11px }}
-.s-invalid {{ color: #7c3aed; font-weight: 700; font-size: 11px }}
+.cat-security {{ background: var(--red-bg); color: var(--red) }}
+.cat-identity {{ background: var(--amber-bg); color: var(--amber) }}
+.cat-quality {{ background: var(--blue-bg); color: var(--blue) }}
+.cat-performance {{ background: var(--green-bg); color: var(--green) }}
+.cat-model {{ background: var(--blue-bg); color: var(--blue) }}
+.cat-general {{ background: var(--surface); color: var(--muted) }}
+.cat-incomplete {{ background: var(--surface); color: var(--muted) }}
+.s-ok {{ color: var(--green); font-weight: 700; font-size: 11px; white-space: nowrap }}
+.s-fail {{ color: var(--red); font-weight: 700; font-size: 11px; white-space: nowrap }}
+.s-refused {{ color: var(--subtle); font-weight: 700; font-size: 11px; white-space: nowrap }}
+.s-inconclusive {{ color: var(--amber); font-weight: 700; font-size: 11px; white-space: nowrap }}
+.s-invalid {{ color: var(--purple); font-weight: 700; font-size: 11px; white-space: nowrap }}
 .stream-tag {{
   display: inline-block;
-  background: #dbeafe;
+  background: var(--stream-bg);
   color: var(--blue);
   font-size: 9px;
   padding: 0 3px;
@@ -759,16 +942,16 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 }}
 .test-name {{ font-weight: 500 }}
 .n {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }}
-.model-col {{ font-size: 11px; color: var(--muted); max-width: 100px; overflow: hidden; text-overflow: ellipsis }}
-.rp {{ max-width: 180px; font-size: 11px; color: var(--muted) }}
+.model-col {{ font-size: 11px; color: var(--muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis }}
+.rp {{ min-width: 120px; max-width: 220px; font-size: 11px; color: var(--muted) }}
 .bt {{ display: inline-block; width: 30px; height: 3px; background: var(--border); border-radius: 2px; vertical-align: middle; margin-left: 3px }}
 .bf {{ height: 3px; border-radius: 2px }}
 .resp-preview {{
   display: block;
-  max-height: 32px;
+  max-height: 36px;
   overflow: hidden;
   line-height: 1.3;
-  background: #f8fafc;
+  background: var(--surface-soft);
   padding: 2px 5px;
   border-radius: 3px;
   font-size: 11px;
@@ -781,31 +964,59 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   cursor: pointer;
   color: var(--red);
   padding: 2px 6px;
-  background: #fef2f2;
+  background: var(--red-bg);
   border-radius: 3px;
-  border: 1px solid #fecaca;
+  border: 1px solid var(--red-border);
   user-select: none;
   list-style: none;
   display: inline-block;
 }}
 .err-detail summary::-webkit-details-marker {{ display: none }}
-.err-detail code {{
-  display: block;
+.err-code-wrap {{
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   margin-top: 4px;
+}}
+.err-detail code {{
+  flex: 1;
+  min-width: 0;
+  display: block;
   padding: 6px 8px;
-  background: #f8fafc;
+  background: var(--surface-soft);
   border: 1px solid var(--border);
   border-radius: 4px;
   word-break: break-all;
   white-space: pre-wrap;
   font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }}
-.r {{ font-size: 10px; color: var(--muted); display: block; margin-top: 1px }}
-.ttft {{ font-size: 9px; color: var(--muted); display: block }}
+.r {{ font-size: 10px; color: var(--subtle); display: block; margin-top: 2px }}
+.ttft {{ font-size: 9px; color: var(--subtle); display: block }}
 .no-issues {{ text-align:center; color:var(--green); padding:20px; font-weight:600; font-size:13px }}
+.filter-empty {{ text-align:center; color:var(--subtle); padding:14px; font-size:12px }}
+.filter-empty[hidden] {{ display: none }}
+.toast {{
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 7px 13px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(0,0,0,.28);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity .18s, transform .18s;
+  z-index: 200;
+}}
+.toast.show {{ opacity: 1; transform: translateY(0) }}
 .footer {{
   text-align: center;
-  color: #94a3b8;
+  color: var(--subtle);
   font-size: 10px;
   margin-top: 8px;
   padding: 4px 0;
@@ -816,20 +1027,29 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   .summary-bar {{ gap: 10px; padding: 10px }}
   .risk-level {{ font-size: 15px; padding: 4px 10px }}
   .score-num {{ font-size: 22px }}
+  .toolbar {{ padding: 8px 10px; gap: 6px }}
+  .filter-input-wrap {{ min-width: 100% }}
   .tb {{ font-size: 11px }}
-  .tb th, .tb td {{ padding: 4px 5px }}
-  .rp {{ max-width: 100px }}
+  .tb th, .tb td {{ padding: 4px 6px }}
+  .rp {{ max-width: 140px }}
   .meta-line {{ margin-left: 0; text-align: left; width: 100% }}
+  .url-row {{ justify-content: flex-start }}
 }}
 @media print {{
+  :root, :root[data-theme="dark"] {{
+    --bg: #ffffff; --card: #ffffff; --surface: #f1f5f9; --surface-soft: #f8fafc;
+    --text: #0f172a; --muted: #475569; --subtle: #64748b; --border: #cbd5e1;
+    --row-border: #e2e8f0; --fail-row: #fef2f2; --pending-row: #fffbeb;
+  }}
   body {{ background: #fff; padding: 0; max-width: none }}
+  .toolbar, .copy-btn, .toast {{ display: none !important }}
   .card {{ border: 1px solid #ddd; page-break-inside: avoid }}
 }}
 </style>
 </head>
 <body>
-
-<div class="summary-bar">
+<main>
+<div class="summary-bar" id="summaryBar">
   <span class="risk-level" style="background:{badge_color}">{esc(risk_cn.get(risk, risk))}</span>
   <div>
     <div class="score-num" style="color:{score_color}">{score_val}</div>
@@ -841,9 +1061,28 @@ details[open] summary::before {{ transform: rotate(90deg) }}
     <div class="pass-bar-sm"><div class="pass-fill-sm" style="width:{pass_rate_pct}%"></div></div>
   </div>
   <div class="meta-line">
-    <div class="url-text">{esc(base_url)}</div>
+    <div class="url-row">
+      <div class="url-text">{esc(base_url)}</div>
+      <button type="button" class="copy-btn" id="copyUrlBtn" aria-label="复制目标地址" title="复制目标地址">复制</button>
+    </div>
     <div>模型: {esc(model)} · {esc(sd)} · {int(result.duration_s)}s · {perf["avg_lat"]:.0f}ms · {perf["avg_tps"]} tok/s</div>
   </div>
+</div>
+
+<div class="toolbar" role="region" aria-label="报告筛选与工具栏">
+  <div class="filter-input-wrap">
+    <input id="reportFilter" type="search" autocomplete="off" placeholder="筛选发现或测试项（Esc 清空）..." aria-label="筛选发现与测试明细">
+    <button type="button" class="filter-clear" id="clearReportFilter" aria-label="清空筛选" title="清空 (Esc)">×</button>
+  </div>
+  <div class="chip-group" role="group" aria-label="按严重度筛选发现" id="sevChips">
+    <button type="button" class="tool-btn" data-sev="all" aria-pressed="true">全部</button>
+    <button type="button" class="tool-btn" data-sev="high" aria-pressed="false">高危</button>
+    <button type="button" class="tool-btn" data-sev="medium" aria-pressed="false">中危</button>
+    <button type="button" class="tool-btn" data-sev="low" aria-pressed="false">低危</button>
+  </div>
+  <button type="button" class="tool-btn" id="toggleDetailsBtn" aria-label="展开或折叠全部明细">展开全部</button>
+  <button type="button" class="tool-btn" id="copySummaryBtn" aria-label="复制报告摘要">复制摘要</button>
+  <button type="button" class="tool-btn" id="reportThemeBtn" aria-label="切换浅色或深色主题">🌓 主题</button>
 </div>
 
 <div class="card">
@@ -860,25 +1099,221 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   {rec_html}
 </div>
 
-<div class="card">
+<div class="card" data-filter-section="findings">
   <h2>关键问题 <span class="count">{len(high_med_findings)}</span></h2>
-  {f'<table class="tb"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_high_med}</tbody></table>' if frows_high_med else '<div class="no-issues">✓ 无高危/中危问题</div>'}
-  {f'<details><summary>低危/信息 ({len(low_info_findings)})</summary><table class="tb" style="margin-top:8px"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_low_info}</tbody></table></details>' if frows_low_info else ""}
+  {f'<div class="table-wrap"><table class="tb"><thead><tr><th style="width:56px">等级</th><th style="width:56px">类别</th><th>问题</th></tr></thead><tbody>{frows_high_med}</tbody></table></div>' if frows_high_med else '<div class="no-issues">✓ 无高危/中危问题</div>'}
+  {f'<details><summary>低危/信息 ({len(low_info_findings)})</summary><div class="table-wrap" style="margin-top:8px"><table class="tb"><thead><tr><th style="width:56px">等级</th><th style="width:56px">类别</th><th>问题</th></tr></thead><tbody>{frows_low_info}</tbody></table></div></details>' if frows_low_info else ""}
+  <div class="filter-empty" hidden>暂无匹配的问题条目</div>
 </div>
 
-<div class="card">
+<div class="card" data-filter-section="incomplete">
   <h2>未完成 / 证据不足 <span class="count">{len(incomplete_findings)}</span></h2>
-  {f'<table class="tb"><thead><tr><th style="width:50px">等级</th><th style="width:50px">类别</th><th>问题</th></tr></thead><tbody>{frows_incomplete}</tbody></table>' if frows_incomplete else '<div class="no-issues" style="color:var(--muted)">✓ 本次所有探针均取得可判定证据</div>'}
+  {f'<div class="table-wrap"><table class="tb"><thead><tr><th style="width:56px">等级</th><th style="width:56px">类别</th><th>问题</th></tr></thead><tbody>{frows_incomplete}</tbody></table></div>' if frows_incomplete else '<div class="no-issues" style="color:var(--muted)">✓ 本次所有探针均取得可判定证据</div>'}
+  <div class="filter-empty" hidden>暂无匹配的未完成条目</div>
 </div>
 
-<div class="card">
+<div class="card" data-filter-section="tests">
   <h2>确定失败测试（verified） <span class="count">{fail_count}</span></h2>
-  {f'<table class="tb"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>响应预览</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_fail}</tbody></table>' if rrows_fail else '<div class="no-issues" style="color:var(--green);padding:12px">✓ 无确定失败测试</div>'}
-  {f'<details><summary>通过测试 ({ok_count})</summary><table class="tb" style="margin-top:8px"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>响应预览</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_ok}</tbody></table></details>' if rrows_ok else ""}
-  {f'<details open><summary>未判定 / 无效审计（不计入通过率分母） ({pending_count})</summary><table class="tb" style="margin-top:8px"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>证据</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_pending}</tbody></table></details>' if rrows_pending else ""}
+  {f'<div class="table-wrap"><table class="tb"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>响应预览</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_fail}</tbody></table></div>' if rrows_fail else '<div class="no-issues" style="color:var(--green);padding:12px">✓ 无确定失败测试</div>'}
+  {f'<details><summary>通过测试 ({ok_count})</summary><div class="table-wrap" style="margin-top:8px"><table class="tb"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>响应预览</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_ok}</tbody></table></div></details>' if rrows_ok else ""}
+  {f'<details open><summary>未判定 / 无效审计（不计入通过率分母） ({pending_count})</summary><div class="table-wrap" style="margin-top:8px"><table class="tb"><thead><tr><th>项目</th><th style="width:70px">verified</th><th style="width:90px">延迟</th><th style="width:50px">tok/s</th><th>证据</th><th style="width:100px">claim 自称模型</th></tr></thead><tbody>{rrows_pending}</tbody></table></div></details>' if rrows_pending else ""}
+  <div class="filter-empty" hidden>暂无匹配的测试项</div>
 </div>
-
+</main>
 <div class="footer">Relay Audit v{esc(result.version)}{probe_html} · {esc(sd)}</div>
+<div class="toast" id="reportToast" role="status" aria-live="polite"></div>
+<script type="text/javascript">
+(function () {{
+  var filterInput = document.getElementById('reportFilter');
+  var clearBtn = document.getElementById('clearReportFilter');
+  var sevChips = document.getElementById('sevChips');
+  var toggleDetailsBtn = document.getElementById('toggleDetailsBtn');
+  var copyUrlBtn = document.getElementById('copyUrlBtn');
+  var copySummaryBtn = document.getElementById('copySummaryBtn');
+  var themeBtn = document.getElementById('reportThemeBtn');
+  var toastEl = document.getElementById('reportToast');
+  var activeSev = 'all';
+  var composing = false;
+  var toastTimer = null;
+
+  function showToast(msg) {{
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {{ toastEl.classList.remove('show'); }}, 2000);
+  }}
+
+  function fallbackCopy(text, label) {{
+    try {{
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(ok ? (label + '已复制') : '复制失败，请手动复制');
+    }} catch (_) {{
+      showToast('复制失败，请手动复制');
+    }}
+  }}
+
+  function copyText(text, label) {{
+    if (navigator.clipboard && window.isSecureContext) {{
+      navigator.clipboard.writeText(text).then(function () {{
+        showToast(label + '已复制');
+      }}).catch(function () {{ fallbackCopy(text, label); }});
+    }} else {{
+      fallbackCopy(text, label);
+    }}
+  }}
+
+  function isDark() {{
+    var attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'dark') return true;
+    if (attr === 'light') return false;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }}
+
+  function syncThemeBtn() {{
+    if (themeBtn) themeBtn.textContent = isDark() ? '☀️ 浅色' : '🌙 深色';
+  }}
+
+  try {{
+    var saved = localStorage.getItem('relay-audit-theme');
+    if (saved === 'dark' || saved === 'light') {{
+      document.documentElement.setAttribute('data-theme', saved);
+    }}
+  }} catch (_) {{}}
+  syncThemeBtn();
+
+  if (themeBtn) {{
+    themeBtn.addEventListener('click', function () {{
+      var next = isDark() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {{ localStorage.setItem('relay-audit-theme', next); }} catch (_) {{}}
+      syncThemeBtn();
+    }});
+  }}
+
+  function rowMatchesSev(tr) {{
+    if (activeSev === 'all') return true;
+    var cls = tr.className || '';
+    if (!cls.includes('sev-')) return true;
+    if (activeSev === 'high') return cls.includes('sev-critical') || cls.includes('sev-high');
+    if (activeSev === 'medium') return cls.includes('sev-medium');
+    return cls.includes('sev-low') || cls.includes('sev-info');
+  }}
+
+  function applyFilter() {{
+    var q = (filterInput ? filterInput.value : '').trim().toLowerCase();
+    if (clearBtn) clearBtn.classList.toggle('show', q.length > 0);
+    document.querySelectorAll('[data-filter-section]').forEach(function (sec) {{
+      var rows = sec.querySelectorAll('tbody tr');
+      if (!rows.length) return;
+      var shown = 0;
+      rows.forEach(function (tr) {{
+        var okSev = rowMatchesSev(tr);
+        var okText = !q || (tr.textContent || '').toLowerCase().includes(q);
+        var visible = okSev && okText;
+        tr.style.display = visible ? '' : 'none';
+        if (visible) shown += 1;
+      }});
+      var emptyBanner = sec.querySelector('.filter-empty');
+      if (emptyBanner) emptyBanner.hidden = shown > 0 || (!q && activeSev === 'all');
+    }});
+  }}
+
+  if (filterInput) {{
+    filterInput.addEventListener('compositionstart', function () {{ composing = true; }});
+    filterInput.addEventListener('compositionend', function () {{ composing = false; applyFilter(); }});
+    filterInput.addEventListener('input', function (e) {{ if (!composing && !e.isComposing) applyFilter(); }});
+  }}
+
+  if (clearBtn) {{
+    clearBtn.addEventListener('click', function () {{
+      if (filterInput) {{ filterInput.value = ''; filterInput.focus(); }}
+      applyFilter();
+    }});
+  }}
+
+  if (sevChips) {{
+    sevChips.addEventListener('click', function (e) {{
+      var btn = e.target.closest('[data-sev]');
+      if (!btn) return;
+      activeSev = btn.getAttribute('data-sev') || 'all';
+      sevChips.querySelectorAll('[data-sev]').forEach(function (b) {{
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      }});
+      applyFilter();
+    }});
+  }}
+
+  if (toggleDetailsBtn) {{
+    toggleDetailsBtn.addEventListener('click', function () {{
+      var list = Array.prototype.slice.call(document.querySelectorAll('details'));
+      var shouldOpen = list.some(function (d) {{ return !d.open; }});
+      list.forEach(function (d) {{ d.open = shouldOpen; }});
+      toggleDetailsBtn.textContent = shouldOpen ? '折叠全部' : '展开全部';
+    }});
+  }}
+
+  if (copyUrlBtn) {{
+    copyUrlBtn.addEventListener('click', function () {{
+      var el = document.querySelector('.url-text');
+      if (el) copyText(el.textContent.trim(), '目标地址');
+    }});
+  }}
+
+  if (copySummaryBtn) {{
+    copySummaryBtn.addEventListener('click', function () {{
+      var bar = document.getElementById('summaryBar');
+      if (!bar) return;
+      var parts = Array.prototype.slice.call(bar.querySelectorAll('.risk-level, .score-num, .pass-value, .url-text'))
+        .map(function (el) {{ return el.textContent.trim(); }}).filter(Boolean);
+      copyText('Relay Audit: ' + parts.join(' | '), '报告摘要');
+    }});
+  }}
+
+  document.addEventListener('click', function (e) {{
+    var btn = e.target.closest('button[data-copy-finding], button[data-copy-code]');
+    if (!btn) return;
+    if (btn.hasAttribute('data-copy-finding')) {{
+      var tr = btn.closest('tr');
+      if (!tr) return;
+      var tag = tr.querySelector('.tag');
+      var cat = tr.querySelector('.cat');
+      var title = tr.querySelector('.finding-title');
+      var detail = tr.querySelector('.finding-detail');
+      var text = '[' + (tag ? tag.textContent.trim() : '') + '][' + (cat ? cat.textContent.trim() : '') + '] ' +
+        (title ? title.textContent.trim() : '') + '\\n' + (detail ? detail.textContent.trim() : '');
+      copyText(text.trim(), '发现条目');
+    }} else {{
+      var wrap = btn.closest('.err-code-wrap');
+      var code = wrap ? wrap.querySelector('code') : null;
+      if (code) copyText(code.textContent, '错误证据');
+    }}
+  }});
+
+  document.addEventListener('keydown', function (e) {{
+    if (e.key !== 'Escape') return;
+    if ((filterInput && filterInput.value) || activeSev !== 'all') {{
+      e.preventDefault();
+      if (filterInput) filterInput.value = '';
+      activeSev = 'all';
+      if (sevChips) {{
+        sevChips.querySelectorAll('[data-sev]').forEach(function (b) {{
+          b.setAttribute('aria-pressed', b.getAttribute('data-sev') === 'all' ? 'true' : 'false');
+        }});
+      }}
+      applyFilter();
+    }}
+  }});
+}})();
+</script>
 </body>
 </html>"""
 

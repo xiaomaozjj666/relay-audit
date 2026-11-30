@@ -704,6 +704,8 @@ def main(argv: list[str] | None = None) -> int:
         return suite["exit_code"]
 
     if args.serve is not None:
+        if not (1 <= args.serve <= 65535):
+            ap.error("--serve 端口必须在 1-65535 之间")
         from .serve import run_server
 
         try:
@@ -757,6 +759,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--base-url 是必填参数")
     if not args.base_url.startswith(("http://", "https://")):
         ap.error("--base-url 需以 http:// 或 https:// 开头")
+    if args.timeout is not None and args.timeout <= 0:
+        ap.error("--timeout 必须大于 0")
 
     if args.key:
         os.environ[args.api_key_env or "RELAY_API_KEY"] = args.key

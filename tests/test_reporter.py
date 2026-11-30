@@ -624,3 +624,33 @@ def test_print_model_comparison_escapes_model_names(capsys) -> None:
     reporter.print_model_comparison(rows)  # 不得抛
     out = capsys.readouterr().out
     assert "evil" in out
+
+
+def test_generate_html_ux_theme_mobile_and_offline_invariants() -> None:
+    """独立 HTML 报告满足离线无外部 CDN、SVG 图标、暗色主题、移动端防溢出与交互辅助。"""
+    r = _scan(
+        findings=[Finding(Severity.HIGH, "高危问题", "detail", "security", reason="reason")],
+        results=[
+            _r(
+                name="基础对话",
+                ok=False,
+                status=418,
+                error="HTTP 418: teapot",
+                content="bad",
+            )
+        ],
+    )
+    html = reporter.generate_html(r)
+    assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml' in html
+    assert "fonts.googleapis.com" not in html
+    assert "cdn.jsdelivr.net" not in html
+    assert "prefers-color-scheme: dark" in html
+    assert ":focus-visible" in html
+    assert '<div class="table-wrap"><table class="tb">' in html
+    assert 'id="reportFilter"' in html
+    assert "compositionstart" in html and "isComposing" in html
+    assert "Escape" in html
+    assert "execCommand('copy')" in html
+    assert 'data-copy-finding="1"' in html
+    assert 'data-copy-code="1"' in html
+    assert "<script>" not in html  # 保持对裸 <script> 注入测试的契约

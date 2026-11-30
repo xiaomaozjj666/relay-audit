@@ -580,3 +580,191 @@ def test_run_server_no_browser(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(serve, "ThreadingHTTPServer", FakeServer)
     serve.run_server(4321, open_browser=False)
     assert started["closed"] is True
+
+
+# ── HTTP 安全头 / GZip / ETag / 304 / HEAD / 增量缓存 / UI ──
+
+
+def _request_full(
+    port: int,
+    path: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(method, path, headers=headers or {})
+        resp = conn.getresponse()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, resp.read()
+    finally:
+        conn.close()
+
+
+def test_accepts_gzip_helper() -> None:
+    assert serve._accepts_gzip("gzip, deflate, br") is True
+    assert serve._accepts_gzip("deflate, gzip;q=0.8") is True
+    assert serve._accepts_gzip("gzip;q=0") is False
+    assert serve._accepts_gzip("gzip;q=0.0") is False
+    assert serve._accepts_gzip("gzip;q=invalid") is False
+    assert serve._accepts_gzip("identity") is False
+    assert serve._accepts_gzip("") is False
+
+
+def test_etag_matches_helper() -> None:
+    etag = 'W/"abcdef0123456789"'
+    assert serve._etag_matches("", etag) is False
+    assert serve._etag_matches(etag, etag) is True
+    assert serve._etag_matches('"abcdef0123456789"', etag) is True
+    assert serve._etag_matches('"other", W/"abcdef0123456789"', etag) is True
+    assert serve._etag_matches("*", etag) is True
+    assert serve._etag_matches('"mismatch"', etag) is False
+
+
+def test_server_security_headers_cache_gzip_and_etag_304(http_server) -> None:
+    import gzip
+
+    port, tmp = http_server
+    (tmp / "scan_20260101_000000_abc.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20260101_000000",
+                "base_url": "https://relay.example.com/v1",
+                "summary": {"risk_level": "HIGH", "incomplete_count": 2, "total_findings": 3},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp / "relay_report_20260101_000000.html").write_text(
+        '<div class="url-text">https://relay.example.com</div>'
+        '<span class="risk-level">高风险</span>'
+        '<span class="stat-pill-info"><span class="stat-pill-num">1</span></span>',
+        encoding="utf-8",
+    )
+
+    # 1) 索引页：安全头 + no-cache + gzip + ETag + 304
+    status, headers, body = _request_full(port, "/?v=1", headers={"Accept-Encoding": "gzip"})
+    assert status == 200
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["x-frame-options"] == "SAMEORIGIN"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["cache-control"] == "no-cache"
+    assert headers["content-encoding"] == "gzip"
+    assert "accept-encoding" in headers["vary"].lower()
+    html = gzip.decompress(body).decode("utf-8")
+    assert "Relay Audit 报告列表" in html
+
+    etag = headers["etag"]
+    status304, headers304, body304 = _request_full(
+        port, "/", headers={"If-None-Match": etag, "Accept-Encoding": "gzip"}
+    )
+    assert status304 == 304
+    assert body304 == b""
+    assert headers304["etag"] == etag
+    assert headers304["x-content-type-options"] == "nosniff"
+
+    # 2) /api/reports：查询串兼容 + gzip + 304 + incomplete 计数
+    st_api, h_api, b_api = _request_full(
+        port, "/api/reports?_ts=999", headers={"Accept-Encoding": "gzip"}
+    )
+    assert st_api == 200
+    assert h_api["cache-control"] == "no-cache"
+    assert h_api["content-encoding"] == "gzip"
+    items = json.loads(gzip.decompress(b_api).decode("utf-8"))
+    assert len(items) == 2
+    assert any(item["type"] == "html" and item["incomplete"] == 1 for item in items)
+    assert any(item["type"] == "json" and item["incomplete"] == 2 for item in items)
+
+    st_api_304, _, _ = _request_full(port, "/api/reports", headers={"If-None-Match": h_api["etag"]})
+    assert st_api_304 == 304
+
+    # 3) 单个 JSON 与 HTML 报告：private max-age + HEAD 支持
+    st_json, h_json, b_json = _request_full(
+        port, "/api/report/scan_20260101_000000_abc.json?raw=1", method="HEAD"
+    )
+    assert st_json == 200 and b_json == b""
+    assert "max-age=60" in h_json["cache-control"]
+    assert h_json["x-frame-options"] == "SAMEORIGIN"
+
+    st_html, h_html, b_html = _request_full(
+        port, "/html/relay_report_20260101_000000.html?view=1", method="HEAD"
+    )
+    assert st_html == 200 and b_html == b""
+    assert "max-age=60" in h_html["cache-control"]
+
+    # 4) 静态回退 HEAD 请求也带安全头
+    (tmp / "note.txt").write_text("hello", encoding="utf-8")
+    st_txt, h_txt, b_txt = _request_full(port, "/note.txt", method="HEAD")
+    assert st_txt == 200 and b_txt == b""
+    assert h_txt["x-content-type-options"] == "nosniff"
+
+
+def test_list_reports_cached_incremental_and_inplace_edit(tmp_path, monkeypatch) -> None:
+    """增量缓存：修改旧文件（mtime 仍小于最新文件）只重读变更文件，未变文件零重读。"""
+    import os
+
+    monkeypatch.setattr(serve, "REPORTS_DIR", tmp_path)
+    _reset_cache(monkeypatch)
+
+    # 混入无关子目录与非报告文件，确保都被跳过
+    (tmp_path / "subdir").mkdir()
+    (tmp_path / "notes.txt").write_text("ignore", encoding="utf-8")
+
+    old_json = tmp_path / "scan_20260101_000000_old.json"
+    old_json.write_text(
+        '{"timestamp":"20260101_000000","base_url":"https://old","summary":"bad-type"}',
+        encoding="utf-8",
+    )
+    new_html = tmp_path / "relay_report_20260102_000000.html"
+    new_html.write_text(
+        '<div class="url-text">https://new</div><span class="risk-level">低风险</span>',
+        encoding="utf-8",
+    )
+    os.utime(old_json, (1700000000, 1700000000))
+    os.utime(new_html, (1700001000, 1700001000))
+
+    first = serve.list_reports_cached()
+    assert len(first) == 2
+    assert first[0]["type"] == "html"
+    assert first[1]["base_url"] == "https://old"
+
+    # 统计实际文件读取次数：原地修改旧文件（mtime 仍小于 new_html），new_html 不应被重读
+    html_reads = 0
+    orig_parse_html = serve._parse_html_report
+
+    def spy_parse_html(f, *, mtime=None):
+        nonlocal html_reads
+        html_reads += 1
+        return orig_parse_html(f, mtime=mtime)
+
+    monkeypatch.setattr(serve, "_parse_html_report", spy_parse_html)
+    old_json.write_text(
+        '{"timestamp":"20260101_000000","base_url":"https://updated-old","summary":{"risk_level":"MEDIUM"}}',
+        encoding="utf-8",
+    )
+    os.utime(old_json, (1700000500, 1700000500))  # 仍小于 new_html 的 1700001000
+
+    second = serve.list_reports_cached()
+    assert html_reads == 0  # 未变 HTML 命中增量单文件缓存
+    by_type = {r["type"]: r for r in second}
+    assert by_type["json"]["base_url"] == "https://updated-old"
+    assert by_type["json"]["risk_level"] == "MEDIUM"
+
+
+def test_server_dashboard_ui_ux_and_offline_invariants(http_server) -> None:
+    """仪表板 UI 具备离线安全、SVG favicon、暗色主题、IME 防抖、Esc 与剪贴板回退。"""
+    port, _ = http_server
+    status, body = _get(port, "/")
+    assert status == 200
+    text = body.decode("utf-8")
+    assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml' in text
+    assert "fonts.googleapis.com" not in text
+    assert "cdn.jsdelivr.net" not in text
+    assert "prefers-color-scheme: dark" in text
+    assert ":focus-visible" in text
+    assert "compositionstart" in text and "isComposing" in text
+    assert "Escape" in text
+    assert "execCommand('copy')" in text
+    assert 'role="dialog"' in text and 'aria-modal="true"' in text
+    assert "加载报告列表失败" in text
