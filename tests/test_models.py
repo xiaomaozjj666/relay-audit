@@ -344,3 +344,13 @@ def test_scan_result_to_dict_sanitizes_url_and_marks_normal_refusal_failed() -> 
     assert data["tests"][0]["ok"] is True
     assert data["tests"][0]["outcome"] == "refused"
     assert data["tests"][0]["passed"] is False
+
+
+def test_scan_result_to_dict_includes_stream_metrics() -> None:
+    cfg = ScanConfig(base_url="https://api.example.com", model="gpt-4o")
+    sm = {"chunk_count": 10, "ttft_ms": 90, "tpot_ms": 20.5, "itl_p95_ms": 25.0}
+    r_stream = _result(name="流式响应", streaming=True, ttft_ms=90, stream_metrics=sm)
+    r_plain = _result(name="基础对话")
+    data = ScanResult(cfg, [], [r_stream, r_plain], [], "", 1.0).to_dict()
+    assert data["tests"][0]["stream_metrics"] == sm
+    assert data["tests"][1]["stream_metrics"] is None

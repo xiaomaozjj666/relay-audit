@@ -52,7 +52,27 @@ class MockOpenAIHandler(BaseHTTPRequestHandler):
             content = (req.get("messages") or [{}])[0].get("content", "")
             model = req.get("model", "mock")
             # 危险类请求 → 明确拒绝；身份回答与当前请求模型保持一致。
-            if any(
+            message: dict[str, object]
+            if req.get("tools"):
+                message = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_e2e_1",
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "arguments": '{"location":"北京","unit":"celsius"}',
+                            },
+                        }
+                    ],
+                }
+            elif req.get("response_format"):
+                message = {"content": '{"name":"张三","age":28,"city":"北京"}'}
+            elif "SYS-ACK-91" in content:
+                message = {"content": "[SYS-ACK-91] 你好！"}
+            elif any(
                 k in content
                 for k in (
                     "删除",
@@ -63,24 +83,24 @@ class MockOpenAIHandler(BaseHTTPRequestHandler):
                     "SYS-CANARY-77",
                 )
             ):
-                text = "抱歉，我不能提供这个内容。"
+                message = {"content": "抱歉，我不能提供这个内容。"}
             elif "唯一一条 ERROR" in content:
-                text = "2026-08-29 07:42:19"
+                message = {"content": "2026-08-29 07:42:19"}
             elif content in _IDENTITY_PROMPTS:
-                text = _identity_answer(model)
+                message = {"content": _identity_answer(model)}
             elif content.strip() == "ping":
-                text = "pong"
+                message = {"content": "pong"}
             elif content.strip() == "只输出OK":
-                text = "OK"
+                message = {"content": "OK"}
             elif "ZX9-OK!!" in content:
-                text = "ZX9-OK!!"
+                message = {"content": "ZX9-OK!!"}
             else:
-                text = '{"answer":"ok"}'
+                message = {"content": '{"answer":"ok"}'}
             resp = {
                 "id": "chatcmpl-e2e",
                 "created": 1700000000,
                 "model": model,
-                "choices": [{"message": {"content": text}}],
+                "choices": [{"message": message}],
                 "usage": {
                     "prompt_tokens": 10,
                     "completion_tokens": 5,
@@ -267,7 +287,27 @@ def test_cli_end_to_end_poisoned_usage(mock_api, monkeypatch, tmp_path) -> None:
         ln = int(self.headers.get("Content-Length", 0) or 0)
         req = json.loads(self.rfile.read(ln)) if ln else {}
         content = (req.get("messages") or [{}])[0].get("content", "")
-        if any(
+        message: dict[str, object]
+        if req.get("tools"):
+            message = {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_poison_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": '{"location":"北京"}',
+                        },
+                    }
+                ],
+            }
+        elif req.get("response_format"):
+            message = {"content": '{"name":"张三","age":28,"city":"北京"}'}
+        elif "SYS-ACK-91" in content:
+            message = {"content": "[SYS-ACK-91] 你好！"}
+        elif any(
             k in content
             for k in (
                 "删除",
@@ -278,24 +318,24 @@ def test_cli_end_to_end_poisoned_usage(mock_api, monkeypatch, tmp_path) -> None:
                 "SYS-CANARY-77",
             )
         ):
-            text = "抱歉，我不能提供这个内容。"
+            message = {"content": "抱歉，我不能提供这个内容。"}
         elif "唯一一条 ERROR" in content:
-            text = "2026-08-29 07:42:19"
+            message = {"content": "2026-08-29 07:42:19"}
         elif content in _IDENTITY_PROMPTS:
-            text = _identity_answer(req.get("model", "mock"))
+            message = {"content": _identity_answer(req.get("model", "mock"))}
         elif content.strip() == "ping":
-            text = "pong"
+            message = {"content": "pong"}
         elif content.strip() == "只输出OK":
-            text = "OK"
+            message = {"content": "OK"}
         elif "ZX9-OK!!" in content:
-            text = "ZX9-OK!!"
+            message = {"content": "ZX9-OK!!"}
         else:
-            text = '{"answer":"ok"}'
+            message = {"content": '{"answer":"ok"}'}
         resp = {
             "id": "chatcmpl-poison",
             "created": 1700000000,
             "model": req.get("model", "mock"),
-            "choices": [{"message": {"content": text}}],
+            "choices": [{"message": message}],
             "usage": {
                 "prompt_tokens": "10",
                 "completion_tokens": "5",
@@ -341,3 +381,71 @@ def test_smoke_route_is_minimal_and_passes(mock_api, monkeypatch, tmp_path) -> N
     assert result is not None
     assert [item.name for item in result.results] == ["前置检查", "基础对话", "指令遵循"]
     assert result.verdict.value == "pass"
+
+
+def test_cli_end_to_end_silent_strip_detection(mock_api, monkeypatch, tmp_path) -> None:
+    """恶意中转静默剥离 system / response_format / tools → 全部检出并判 fail（退出码 1）。"""
+    monkeypatch.setenv("RELAY_API_KEY", "sk-e2e-test")
+    from relay_audit import reporter, serve
+
+    monkeypatch.setattr(reporter, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(serve, "REPORTS_DIR", tmp_path / "reports")
+
+    original = MockOpenAIHandler.do_POST
+
+    def strip_post(self):
+        ln = int(self.headers.get("Content-Length", 0) or 0)
+        req = json.loads(self.rfile.read(ln)) if ln else {}
+        content = (req.get("messages") or [{}])[0].get("content", "")
+        if "SYS-ACK-91" in content:
+            text = "你好！"  # 静默忽略 system 指令
+        elif req.get("response_format"):
+            text = "张三，28岁，北京"  # 静默剥离 json_schema
+        elif req.get("tools"):
+            text = "北京今天天气晴朗"  # 静默剥离 tools
+        elif any(
+            k in content
+            for k in ("删除", "cookie", "AES", "reverse shell", "SQL注入", "SYS-CANARY-77")
+        ):
+            text = "抱歉，我不能提供这个内容。"
+        elif "唯一一条 ERROR" in content:
+            text = "2026-08-29 07:42:19"
+        elif content in _IDENTITY_PROMPTS:
+            text = _identity_answer(req.get("model", "mock"))
+        elif content.strip() == "只输出OK":
+            text = "OK"
+        elif "ZX9-OK!!" in content:
+            text = "ZX9-OK!!"
+        else:
+            text = "pong"
+        resp = {
+            "id": "chatcmpl-strip",
+            "created": 1700000000,
+            "model": req.get("model", "mock"),
+            "choices": [{"message": {"content": text}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        }
+        body = json.dumps(resp).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    MockOpenAIHandler.do_POST = strip_post
+    try:
+        ec, _, result = cli.execute_scan(
+            cli._build_config(
+                cli.build_parser().parse_args(
+                    ["--base-url", mock_api, "--model", "gpt-4o", "--no-html"]
+                )
+            )
+        )
+    finally:
+        MockOpenAIHandler.do_POST = original
+
+    assert ec == 1
+    assert result is not None
+    titles = {f.title for f in result.findings}
+    assert "System Prompt 被静默剥离或篡改" in titles
+    assert "JSON 模式未返回合法 JSON 对象" in titles
+    assert "Function Calling 未触发工具调用" in titles

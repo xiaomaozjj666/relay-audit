@@ -654,3 +654,36 @@ def test_generate_html_ux_theme_mobile_and_offline_invariants() -> None:
     assert 'data-copy-finding="1"' in html
     assert 'data-copy-code="1"' in html
     assert "<script>" not in html  # 保持对裸 <script> 注入测试的契约
+
+
+def test_reporter_renders_stream_metrics_in_rich_and_html(capsys) -> None:
+    """RA-1：流式遥测（首字/TPOT/ITL95/分块数）在终端与 HTML 报告中均清晰展示。"""
+    sm = {
+        "chunk_count": 18,
+        "ttft_ms": 140,
+        "decode_ms": 510,
+        "tpot_ms": 30.0,
+        "decode_tps": 33.3,
+        "itl_samples": 17,
+        "itl_p50_ms": 28.0,
+        "itl_p95_ms": 44.0,
+        "itl_p99_ms": 48.0,
+        "itl_max_ms": 50.0,
+        "buffered_ratio": 0.215,
+    }
+    r = _scan(
+        findings=[Finding(Severity.MEDIUM, "疑似假流式 / 整包缓冲输出", "detail", "performance")],
+        results=[
+            _r(name="流式响应", streaming=True, latency_ms=650, ttft_ms=140, stream_metrics=sm)
+        ],
+    )
+    reporter._print_rich(r)
+    out = capsys.readouterr().out
+    assert "首字 140ms" in out
+    assert "TPOT 30.0ms" in out
+    assert "ITL95 44ms" in out
+    assert "18块" in out
+
+    html = reporter.generate_html(r)
+    assert "首字 140ms · TPOT 30.0ms · ITL95 44ms · 18块" in html
+    assert "性能指标存在波动" in html

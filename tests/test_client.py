@@ -492,3 +492,125 @@ def test_chat_http_status_error_oversize() -> None:
     assert not r.ok
     assert r.status == 503
     assert "响应体超限" in r.error
+
+
+# ── RA-1 & RA-2：流式分块遥测 & tool_calls 共存 ────────────
+
+
+def test_parse_tool_calls_with_non_empty_content() -> None:
+    """content 与 tool_calls 同时存在时必须同时保留两者，不得丢弃 tool_calls。"""
+    resp = httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "content": "我来帮你查天气",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": '{"location":"北京"}',
+                                },
+                            },
+                            "ignore-non-dict",
+                        ],
+                    }
+                }
+            ]
+        },
+    )
+    r = _parse_chat_response("m", 200, resp, 0.2)
+    assert r.ok
+    assert r.verdict is Verdict.PASS
+    assert r.content == "我来帮你查天气"
+    assert len(r.tool_calls) == 1
+    assert r.tool_calls[0]["function"]["name"] == "get_weather"
+
+
+def test_chat_stream_metrics_deterministic_clock(monkeypatch) -> None:
+    """确定性单调时钟验证 TTFT / decode_ms / TPOT / ITL P50/P95/P99/max / buffered_ratio。"""
+    # t0=10.000, chunk1=10.100 (ttft=100ms), chunk2=10.120 (+20ms),
+    # chunk3=10.150 (+30ms), chunk4=10.200 (+50ms), end=10.250 (lat=250ms)
+    ticks = iter([10.000, 10.100, 10.120, 10.150, 10.200, 10.250])
+    monkeypatch.setattr(client_module, "_perf_counter", lambda: next(ticks))
+
+    body = (
+        b'data: {"model":"gpt-4o","choices":[{"delta":{"content":"A"}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"B"}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"C"}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"D"}}],"usage":{"completion_tokens":4}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    r = _run(
+        _mk_client(lambda req: httpx.Response(200, content=body)).chat_stream(
+            "gpt-4o", [{"role": "user", "content": "hi"}]
+        )
+    )
+    assert r.ok
+    assert r.content == "ABCD"
+    assert r.ttft_ms == 100
+    assert r.latency_ms == 250
+    sm = r.stream_metrics
+    assert sm["chunk_count"] == 4
+    assert sm["ttft_ms"] == 100
+    assert sm["decode_ms"] == 100
+    assert sm["itl_samples"] == 3
+    assert sm["itl_p50_ms"] == 30.0
+    assert sm["itl_p95_ms"] == 48.0
+    assert sm["itl_p99_ms"] == 49.6
+    assert sm["itl_max_ms"] == 50.0
+    # decode=100ms, completion_tokens=4 → 3 intervals → TPOT=33.3ms, decode_tps=30.0
+    assert sm["tpot_ms"] == 33.3
+    assert sm["decode_tps"] == 30.0
+    assert sm["buffered_ratio"] == 0.4
+
+
+def test_chat_stream_metrics_single_chunk_and_zero_ms_and_empty(monkeypatch) -> None:
+    """单块假流式、零耗时与空内容流均安全产出预期 stream_metrics。"""
+    # 1) 单块流：t0=1.0, chunk1=2.0, end=2.01 (lat=1010ms, ttft=1000ms)
+    ticks1 = iter([1.000, 2.000, 2.010])
+    monkeypatch.setattr(client_module, "_perf_counter", lambda: next(ticks1))
+    body1 = b'data: {"choices":[{"delta":{"content":"all-in-one"}}]}\n\ndata: [DONE]\n\n'
+    r1 = _run(
+        _mk_client(lambda req: httpx.Response(200, content=body1)).chat_stream(
+            "m", [{"role": "user", "content": "hi"}]
+        )
+    )
+    assert r1.stream_metrics["chunk_count"] == 1
+    assert r1.stream_metrics["decode_ms"] == 0
+    assert r1.stream_metrics["tpot_ms"] == 0.0
+    assert r1.stream_metrics["decode_tps"] == 0.0
+    assert r1.stream_metrics["itl_samples"] == 0
+    assert r1.stream_metrics["buffered_ratio"] == round(1000 / 1010, 3)
+
+    # 2) 两块零毫秒（同时间戳，测试 _percentile 单值分支与 total_lat_ms == 0 分支）
+    ticks2 = iter([5.0, 5.0, 5.0, 5.0])
+    monkeypatch.setattr(client_module, "_perf_counter", lambda: next(ticks2))
+    body2 = (
+        b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"y"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    r2 = _run(
+        _mk_client(lambda req: httpx.Response(200, content=body2)).chat_stream(
+            "m", [{"role": "user", "content": "hi"}]
+        )
+    )
+    assert r2.stream_metrics["chunk_count"] == 2
+    assert r2.stream_metrics["itl_samples"] == 1
+    assert r2.stream_metrics["itl_p50_ms"] == 0.0
+    assert r2.stream_metrics["tpot_ms"] == 0.0
+    assert r2.stream_metrics["buffered_ratio"] == 0.0
+
+    # 3) 空内容流（仅有 [DONE]）→ stream_metrics 为空字典
+    ticks3 = iter([6.0, 6.1])
+    monkeypatch.setattr(client_module, "_perf_counter", lambda: next(ticks3))
+    r3 = _run(
+        _mk_client(lambda req: httpx.Response(200, content=b"data: [DONE]\n\n")).chat_stream(
+            "m", [{"role": "user", "content": "hi"}]
+        )
+    )
+    assert r3.stream_metrics == {}

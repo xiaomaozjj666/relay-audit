@@ -88,12 +88,16 @@ def test_cli_adversarial_text_and_json(capsys) -> None:
     assert cli.main(["--adversarial"]) == 0
     text = capsys.readouterr().out
     assert "malicious-model-substitution" in text
-    assert "11/11 通过" in text
+    assert "malicious-fake-stream" in text
+    assert "malicious-json-strip" in text
+    assert "malicious-tool-strip" in text
+    assert "malicious-system-strip" in text
+    assert "19/19 通过" in text
 
     assert cli.main(["--adversarial", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["verdict"] == "pass"
-    assert payload["total"] == 11
+    assert payload["total"] == 19
 
 
 def test_cli_adversarial_invalid_fixture(monkeypatch, capsys) -> None:

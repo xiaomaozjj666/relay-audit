@@ -17,6 +17,9 @@ from .models import ChatResult, Verdict
 # 单请求响应体大小上限（字节）：防御恶意中转站以超长响应拖垮扫描进程
 _MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 
+# 单调时钟引用（便于测试注入确定性时钟，不干扰 asyncio/httpx 内部计时）
+_perf_counter = time.perf_counter
+
 # usage 中需强制安全化为 int 的 token 计数字段（OpenAI 规范字段）
 _USAGE_INT_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
 
@@ -172,6 +175,7 @@ class _StreamState:
     """流式响应的累积状态 — SSE 事件逐个更新"""
 
     content_parts: list[str] = dataclasses.field(default_factory=list)
+    chunk_times: list[float] = dataclasses.field(default_factory=list)
     model_ret: str = ""
     raw_id: str = ""
     created: int = 0
@@ -179,6 +183,65 @@ class _StreamState:
     first_tok_ms: int = 0
     finish_reason: str = ""  # 任一 chunk 出现过的终止信号（stop/length 等）
     saw_done: bool = False  # 见过 [DONE]
+
+
+def _percentile(sorted_vals: list[float], p: float) -> float:
+    """线性插值分位数（调用方保证 sorted_vals 非空且已升序）。"""
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    idx = (len(sorted_vals) - 1) * p
+    lo = int(idx)
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (idx - lo)
+
+
+def _compute_stream_metrics(state: _StreamState, total_lat_ms: int) -> dict[str, Any]:
+    """根据每个内容块到达的单调时间戳计算流式性能与缓冲判定指标。"""
+    times = state.chunk_times
+    chunk_count = len(times)
+    if chunk_count == 0:
+        return {}
+    ttft_ms = state.first_tok_ms
+    if chunk_count >= 2:
+        decode_s = max(0.0, times[-1] - times[0])
+        decode_ms = round(decode_s * 1000)
+        itls = sorted(max(0.0, (times[i] - times[i - 1]) * 1000.0) for i in range(1, chunk_count))
+        itl_samples = len(itls)
+        itl_p50 = round(_percentile(itls, 0.50), 1)
+        itl_p95 = round(_percentile(itls, 0.95), 1)
+        itl_p99 = round(_percentile(itls, 0.99), 1)
+        itl_max = round(itls[-1], 1)
+    else:
+        decode_s = 0.0
+        decode_ms = 0
+        itl_samples = 0
+        itl_p50 = itl_p95 = itl_p99 = itl_max = 0.0
+
+    comp = state.usage.get("completion_tokens") if state.usage else None
+    out_tokens = (
+        comp if isinstance(comp, int) and not isinstance(comp, bool) and comp > 1 else chunk_count
+    )
+    if decode_s > 0.0 and out_tokens > 1:
+        tpot_ms = round((decode_s * 1000.0) / (out_tokens - 1), 1)
+        decode_tps = round((out_tokens - 1) / decode_s, 1)
+    else:
+        tpot_ms = 0.0
+        decode_tps = 0.0
+
+    buffered_ratio = min(1.0, round(ttft_ms / total_lat_ms, 3)) if total_lat_ms > 0 else 0.0
+    return {
+        "chunk_count": chunk_count,
+        "ttft_ms": ttft_ms,
+        "decode_ms": decode_ms,
+        "tpot_ms": tpot_ms,
+        "decode_tps": decode_tps,
+        "itl_samples": itl_samples,
+        "itl_p50_ms": itl_p50,
+        "itl_p95_ms": itl_p95,
+        "itl_p99_ms": itl_p99,
+        "itl_max_ms": itl_max,
+        "buffered_ratio": buffered_ratio,
+    }
 
 
 def _apply_stream_payload(payload: str, state: _StreamState, t0: float) -> None:
@@ -209,8 +272,10 @@ def _apply_stream_payload(payload: str, state: _StreamState, t0: float) -> None:
             if isinstance(d, dict):
                 delta = d.get("content", "") or ""
                 if isinstance(delta, str) and delta:
-                    if not state.first_tok_ms:
-                        state.first_tok_ms = int((time.perf_counter() - t0) * 1000)
+                    now = _perf_counter()
+                    if not state.chunk_times:
+                        state.first_tok_ms = max(0, round((now - t0) * 1000))
+                    state.chunk_times.append(now)
                     state.content_parts.append(delta)
     usage = obj.get("usage")
     if isinstance(usage, dict) and usage:
@@ -232,6 +297,7 @@ def _parse_chat_response(
     raw_id = ""
     created = 0
     finish_reason = ""
+    tool_calls: list[dict[str, Any]] = []
     try:
         parsed = response.json() if response.text else {}
     except (json.JSONDecodeError, ValueError):
@@ -254,8 +320,11 @@ def _parse_chat_response(
             msg = first.get("message", {})
             if isinstance(msg, dict):
                 content = str(msg.get("content", "") or "")
-                if msg.get("tool_calls") and not content:
-                    content = json.dumps(msg["tool_calls"], ensure_ascii=False)
+                raw_tc = msg.get("tool_calls")
+                if isinstance(raw_tc, list):
+                    tool_calls = [tc for tc in raw_tc if isinstance(tc, dict)]
+                    if tool_calls and not content:
+                        content = json.dumps(tool_calls, ensure_ascii=False)
         if not content:
             err = parsed.get("error", {})
             if isinstance(err, dict) and err:
@@ -263,7 +332,7 @@ def _parse_chat_response(
             elif not isinstance(err, dict) and err:
                 content = str(err)
     success = 200 <= status < 300
-    usable = bool(content.strip()) and not error_field
+    usable = (bool(content.strip()) or bool(tool_calls)) and not error_field
     return ChatResult(
         "",
         model,
@@ -281,6 +350,7 @@ def _parse_chat_response(
         response_sha256=hashlib.sha256(response.content).hexdigest(),
         finish_reason=finish_reason,
         request_chars=request_chars,
+        tool_calls=tool_calls,
     )
 
 
@@ -353,7 +423,7 @@ class ApiClient:
             body["tools"] = tools
             body["tool_choice"] = "auto"
 
-        t0 = time.perf_counter()
+        t0 = _perf_counter()
         timeout = request_timeout or self.timeout
         path = "/v1/chat/completions"
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -464,7 +534,7 @@ class ApiClient:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         request_sha256 = hashlib.sha256(data).hexdigest()
         response_hasher = hashlib.sha256()
-        t0 = time.perf_counter()
+        t0 = _perf_counter()
         timeout = request_timeout or self.timeout
         state = _StreamState()
         status = 0
@@ -554,7 +624,9 @@ class ApiClient:
                 0,
                 repr(e),
             )
-        lat = time.perf_counter() - t0
+        lat = _perf_counter() - t0
+        total_lat_ms = max(0, round(lat * 1000))
+        stream_metrics = _compute_stream_metrics(state, total_lat_ms)
         content = "".join(state.content_parts)
         notes: list[str] = []
         if not state.saw_done and not state.finish_reason:
@@ -566,7 +638,7 @@ class ApiClient:
             "",
             model,
             200 <= status < 300 and not notes,
-            int(lat * 1000),
+            total_lat_ms,
             status,
             state.model_ret,
             content,
@@ -585,6 +657,7 @@ class ApiClient:
             response_sha256=response_hasher.hexdigest(),
             finish_reason=state.finish_reason,
             request_chars=len(data),
+            stream_metrics=stream_metrics,
         )
 
     async def list_models(self) -> tuple[int, list[dict], dict, float, dict[str, str]]:

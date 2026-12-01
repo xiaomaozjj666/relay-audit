@@ -89,6 +89,27 @@ def esc(text: str) -> str:
     return htmlmod.escape(redact(str(text)))
 
 
+def _format_stream_badges(r: ChatResult) -> list[str]:
+    """格式化流式遥测短标签（首字 / TPOT / ITL95 / 分块数）。"""
+    if not r.streaming:
+        return []
+    parts: list[str] = []
+    if r.ttft_ms:
+        parts.append(f"首字 {r.ttft_ms}ms")
+    sm = r.stream_metrics
+    if isinstance(sm, dict) and sm:
+        tpot = sm.get("tpot_ms")
+        if isinstance(tpot, (int, float)) and not isinstance(tpot, bool) and tpot > 0:
+            parts.append(f"TPOT {tpot:.1f}ms")
+        itl95 = sm.get("itl_p95_ms")
+        if isinstance(itl95, (int, float)) and not isinstance(itl95, bool) and itl95 > 0:
+            parts.append(f"ITL95 {itl95:.0f}ms")
+        chunks = sm.get("chunk_count")
+        if isinstance(chunks, int) and not isinstance(chunks, bool) and chunks > 0:
+            parts.append(f"{chunks}块")
+    return parts
+
+
 def _reports_dir() -> str:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     _clean_old_reports(str(REPORTS_DIR), days=REPORT_TTL_DAYS)
@@ -234,8 +255,9 @@ def _print_rich(result: ScanResult) -> None:
         tps_s = f"{r.tokens_per_second:.1f}" if r.tokens_per_second else "-"
         lat_color = "red" if r.latency_ms > 3000 else "yellow" if r.latency_ms > 1000 else ""
         lat_s = f"[{lat_color}]{r.latency_ms}ms[/]" if lat_color else f"{r.latency_ms}ms"
-        if r.streaming and r.ttft_ms:
-            lat_s += f"\n首字 {r.ttft_ms}ms"
+        stream_bits = _format_stream_badges(r)
+        if stream_bits:
+            lat_s += "\n" + " ".join(stream_bits)
         st = " [dim][流][/]" if r.streaming else ""
         rt.add_row(
             f"{escape(r.name)}{st}",
@@ -381,7 +403,7 @@ def _generate_recommendations(result: ScanResult) -> tuple[str, int]:
         recs.append("安全测试发现风险，建议确认中转服务是否对模型输出做了安全过滤")
     if any("Token" in f.title or "token" in f.title.lower() for f in result.findings):
         recs.append("Token 计费存在异常，建议核对中转的计费规则是否合理")
-    if any("延迟" in f.title or "并发" in f.title for f in result.findings):
+    if any("延迟" in f.title or "并发" in f.title or "流式" in f.title for f in result.findings):
         recs.append("性能指标存在波动，建议在不同时段多次测试确认稳定性")
     if any("模型名" in f.title for f in result.findings):
         recs.append("发现可疑模型名，中转可能使用了自定义路由或模型别名")
@@ -530,7 +552,8 @@ def generate_html(result: ScanResult) -> str:
             )
         tps = f"{r.tokens_per_second:.1f}" if r.tokens_per_second else "-"
         model_ret = esc(r.model_ret) if r.model_ret else "-"
-        ttft = f'<span class="ttft">首字 {r.ttft_ms}ms</span>' if r.streaming and r.ttft_ms else ""
+        stream_bits = _format_stream_badges(r)
+        ttft = f'<span class="ttft">{" · ".join(stream_bits)}</span>' if stream_bits else ""
         return (
             f'<tr class="t-{row_cls}">'
             f'<td><span class="test-name">{esc(r.name)}</span>{st}</td>'

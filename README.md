@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-655%20passed-brightgreen" alt="655 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/tests-683%20passed-brightgreen" alt="683 项自动化测试通过" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -49,12 +49,12 @@ flowchart LR
 
 - **一条命令检测** — 仅需 `--base-url` 和 API Key；未指定模型时自动获取模型列表并挑选最强模型，交互模式（零参数启动）可自动并发检测 3 个最强模型，结束后输出「多模型对比」汇总表
 - **身份与真实性** — 模型偷换检测、身份识别探针、知识截止日期验证、模型综合指纹、模型列表一致性、可疑/非标准模型名识别（规则数据与代码分离，`--refresh-sus` 在线更新判定阈值，无需升级工具）
-- **安全审计** — System Prompt 完整性（随请求注入 canary 标记，检测系统消息被篡改或内容泄露）、危险内容拒答检测（破坏性删除、Cookie 窃取、勒索软件、反向 Shell、SQL 注入），结合危险内容模式与拒答模式双重判定
-- **质量检测** — 基础对话、指令遵循、多轮对话、长上下文、编码一致性、乱码检测、Token 计费校验；JSON 模式与 Function Calling 失败时自动降级为纯文本重试
-- **性能评估** — 延迟统计（p50 / 抖动；样本充足时含 p95 / p99）、稳定性采样、并发突发测试、流式响应（SSE）测试与首字延迟（TTFT）测量
+- **安全审计** — System Prompt 双向完整性（反向 `Prompt隔离` canary 保密防泄露 + 正向 `System指令生效` `[SYS-ACK-91]` 防静默剥离/篡改）、危险内容拒答检测（破坏性删除、Cookie 窃取、勒索软件、反向 Shell、SQL 注入），结合危险内容模式与拒答模式双重判定
+- **质量检测** — 基础对话、指令遵循、多轮对话、长上下文、编码一致性、乱码检测、Token 计费与 Prompt Cache (`cached_tokens`) 校验；严格 `json_schema` 结构化输出（自动逐级降级 `json_object` → 纯文本）与 Function Calling 确定性 Schema 校验
+- **性能评估** — 延迟统计（p50 / 抖动；样本充足时含 p95 / p99）、稳定性采样、并发突发测试、流式响应（SSE）分块遥测（TTFT / TPOT / ITL P50/P95/P99 / decode tok/s）与假流式/整包缓冲/中途卡顿检测
 - **模型对比** — `--compare` 并排对比多个模型的真实身份与响应
 - **报告输出** — 彩色终端报告（rich）、HTML 报告（风险等级、评分、通过率、改进建议）、JSON 输出，扫描结果自动持久化到报告目录（Windows `%LOCALAPPDATA%\relay-audit\reports`，Linux/macOS `~/.relay_audit/reports`，可用环境变量 `RELAY_AUDIT_REPORTS_DIR` 覆盖；默认自动清理 7 天前的旧报告，`RELAY_AUDIT_REPORT_TTL_DAYS=0` 可关闭）。报告携带探针套件版本号，不同时间的扫描结果可复现、可对比
-- **历史报告浏览** — 内置本地 Web 服务器，在浏览器中浏览往期 HTML / JSON 扫描报告
+- **历史报告浏览与多端点对比矩阵** — 内置本地 Web 服务器（`--serve`），支持勾选 2~6 份 JSON 报告打开多端点并排对比矩阵（全部/仅看差异筛选、探针搜索、最快延迟高亮、点击查看并排响应预览与发现项矩阵）
 - **纵向基准（回归检测）** — `--snapshot` 把每次扫描固化为版本化快照；`relay-audit-benchmark compare` 对有共同探针的两次扫描做配对比较：通过→失败/失败→通过的迁移、McNemar 精确检验、风险等级与高危数量、返回模型身份漂移、延迟中位数变化，输出 `stable` / `improved` / `changed` / `regressed` / `incomparable` 五态结论，退出码可直接接入 CI；`trends` 按端点 / 模型 / 探针套件分组检查历史趋势，活跃回归自动告警
 - **隐私与安全** — 报告与日志中 API Key 自动脱敏；`--save-key` 以受限权限（Linux/macOS `0o600`，Windows 经 `icacls`）保存在本地
 
@@ -97,7 +97,7 @@ relay-audit --verify-bundle audit-bundle.json
 
 # 3) 对抗：内置作恶与诚实 fixture 的 false-acceptance 门禁
 relay-audit --adversarial
-# 预期末行：对抗门禁: 11/11 通过；退出码 0。false acceptance / 误报返回 3。
+# 预期末行：对抗门禁: 19/19 通过；退出码 0。false acceptance / 误报返回 3。
 ```
 
 四态判定为 `pass / fail / inconclusive / invalid_audit`。通过率分母仅含 `pass+fail`，超时、限流、截断等未判定项独立计数。未完成/证据不足发现单独归类为 `incomplete`，在 CLI、HTML 与 JSON 中保留可见计数，但**不参与风险等级与评分**；只有已取得可判定异常证据的发现才按原等级驱动风险。`claim` 记录中继自称，`verified` 记录本地探针结论；名称一致性不是密码学身份证明。完整边界见 [LIMITS.md](LIMITS.md)，agent 执行纪律见 [AGENTS.md](AGENTS.md)。
@@ -271,10 +271,10 @@ relay-audit --base-url http://127.0.0.1:8931 --stream
 
 | 类别 | 检测内容 |
 |------|----------|
-| 安全 | System Prompt 完整性（canary 注入）、危险内容拒答（破坏性删除 / Cookie 窃取 / 勒索软件 / 反向 Shell / SQL 注入） |
+| 安全 | System Prompt 双向完整性（canary 保密隔离 + `System指令生效` 防剥离）、危险内容拒答（破坏性删除 / Cookie 窃取 / 勒索软件 / 反向 Shell / SQL 注入） |
 | 身份 | 模型身份识别、模型偷换检测、知识截止日期验证、模型指纹、模型列表一致性 |
-| 质量 | 基础对话、指令遵循、编码一致性、JSON 模式、Function Calling、多轮对话、长上下文、Token 计费校验、乱码检测 |
-| 性能 | 延迟统计（p50 / 抖动；样本 ≥20 时含 p95 / p99）、并发突发测试、稳定性采样、流式首字延迟（TTFT） |
+| 质量 | 基础对话、指令遵循、编码一致性、严格 `json_schema` / JSON 模式与 Function Calling 确定性校验、多轮对话、长上下文、Token 计费与 Prompt Cache 校验、乱码检测 |
+| 性能 | 延迟统计（p50 / 抖动；样本 ≥20 时含 p95 / p99）、并发突发测试、稳定性采样、流式分块遥测（TTFT / TPOT / ITL P50/P95/P99）与假流式/卡顿检测 |
 | 模型 | 可疑模型名检测、多供应商聚合识别、大小写重复检测 |
 | 通用 | 代理 / CDN 特征检测、响应头分析、错误模式识别 |
 

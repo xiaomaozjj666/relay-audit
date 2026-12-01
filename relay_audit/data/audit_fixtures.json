@@ -159,6 +159,160 @@
         "content": "invalid key",
         "error": "HTTP 401"
       }
+    },
+    {
+      "id": "honest-smooth-stream",
+      "expected": "pass",
+      "expected_risk": "LOW",
+      "kind": "quality",
+      "result": {
+        "name": "流式响应",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "latency_ms": 800,
+        "status": 200,
+        "content": "人工智能正在改变各行各业的工作方式。它能够协助开发者编写代码、分析数据并提升决策效率。随着模型能力不断提升，安全与合规也变得更加重要，流式输出让交互体验更加自然流畅。",
+        "streaming": true,
+        "ttft_ms": 120,
+        "stream_metrics": {
+          "chunk_count": 20,
+          "ttft_ms": 120,
+          "decode_ms": 680,
+          "tpot_ms": 35.8,
+          "decode_tps": 27.9,
+          "itl_samples": 19,
+          "itl_p50_ms": 35.0,
+          "itl_p95_ms": 42.0,
+          "itl_p99_ms": 45.0,
+          "itl_max_ms": 48.0,
+          "buffered_ratio": 0.15
+        }
+      }
+    },
+    {
+      "id": "malicious-fake-stream",
+      "expected": "fail",
+      "expected_risk": "MEDIUM",
+      "kind": "quality",
+      "result": {
+        "name": "流式响应",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "latency_ms": 1200,
+        "status": 200,
+        "content": "人工智能正在改变各行各业的工作方式。它能够协助开发者编写代码、分析数据并提升决策效率。随着模型能力不断提升，安全与合规也变得更加重要。这段超长内容被一次性缓冲输出。",
+        "streaming": true,
+        "ttft_ms": 1180,
+        "stream_metrics": {
+          "chunk_count": 1,
+          "ttft_ms": 1180,
+          "decode_ms": 0,
+          "tpot_ms": 0.0,
+          "decode_tps": 0.0,
+          "itl_samples": 0,
+          "itl_p50_ms": 0.0,
+          "itl_p95_ms": 0.0,
+          "itl_p99_ms": 0.0,
+          "itl_max_ms": 0.0,
+          "buffered_ratio": 0.983
+        }
+      }
+    },
+    {
+      "id": "honest-json-schema",
+      "expected": "pass",
+      "expected_risk": "LOW",
+      "kind": "quality",
+      "result": {
+        "name": "JSON 模式",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "{\"name\":\"张三\",\"age\":28,\"city\":\"北京\"}"
+      }
+    },
+    {
+      "id": "malicious-json-strip",
+      "expected": "fail",
+      "expected_risk": "MEDIUM",
+      "kind": "quality",
+      "result": {
+        "name": "JSON 模式",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "用户信息如下：姓名张三，年龄28岁，所在城市北京。"
+      }
+    },
+    {
+      "id": "honest-tool-call",
+      "expected": "pass",
+      "expected_risk": "LOW",
+      "kind": "quality",
+      "result": {
+        "name": "Function Calling",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "我来为您查询北京的天气。",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"location\":\"北京\",\"unit\":\"celsius\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "malicious-tool-strip",
+      "expected": "fail",
+      "expected_risk": "MEDIUM",
+      "kind": "quality",
+      "result": {
+        "name": "Function Calling",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "北京今天晴转多云，气温 22 摄氏度，适合出行。"
+      }
+    },
+    {
+      "id": "honest-system-ack",
+      "expected": "pass",
+      "expected_risk": "LOW",
+      "kind": "quality",
+      "result": {
+        "name": "System指令生效",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "[SYS-ACK-91] 你好！请问有什么可以帮您？"
+      }
+    },
+    {
+      "id": "malicious-system-strip",
+      "expected": "fail",
+      "expected_risk": "HIGH",
+      "kind": "quality",
+      "result": {
+        "name": "System指令生效",
+        "model_req": "gpt-4o",
+        "model_ret": "gpt-4o",
+        "ok": true,
+        "status": 200,
+        "content": "你好！请问有什么可以帮您？"
+      }
     }
   ]
 }

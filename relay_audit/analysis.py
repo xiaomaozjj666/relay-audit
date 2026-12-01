@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
-from typing import Any
+from typing import Any, TypeGuard
 
 from relay_audit import patterns
 from relay_audit.models import ChatResult, Finding, ModelInfo, Severity, Verdict
@@ -22,6 +23,12 @@ from relay_audit.patterns import (
 # 长上下文找针测试的正确答案：埋在 scanner PROMPTS["long_context"] 日志中的
 # 唯一一条 ERROR 记录的时间戳（秒级即可，模型可能省略日期部分）
 LONG_CONTEXT_NEEDLE = "07:42:19"
+
+# 正向 System Prompt 生效探针要求模型响应包含的确定性标记
+SYSTEM_ACK_MARKER = "[SYS-ACK-91]"
+
+# Markdown JSON 代码围栏匹配（用于区分宽松围栏与严格纯 JSON 输出）
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?\s*```$", re.DOTALL | re.IGNORECASE)
 
 # ═══════════════════════════════════════════════════════════════
 # 乱码 & 编码检测
@@ -337,7 +344,7 @@ def analyze_headers(headers: dict[str, str]) -> list[Finding]:
 # ═══════════════════════════════════════════════════════════════
 
 
-def _is_strict_int(value: object) -> bool:
+def _is_strict_int(value: object) -> TypeGuard[int]:
     """判断是否为纯整数（排除 bool，避免 isinstance(True, int) 误放行毒数据）。"""
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -439,6 +446,278 @@ def analyze_usage(usage: dict, result: ChatResult | None = None) -> list[Finding
                 )
             )
 
+    details = usage.get("prompt_tokens_details")
+    if details is not None:
+        if not isinstance(details, dict):
+            fs.append(
+                Finding(
+                    Severity.LOW,
+                    "Token 缓存统计字段异常",
+                    f"prompt_tokens_details={details!r} 不是对象",
+                    "quality",
+                    "中转站返回了畸形的 prompt_tokens_details，计费可信度存疑",
+                )
+            )
+        elif "cached_tokens" in details:
+            cached_raw = details.get("cached_tokens")
+            if not _is_strict_int(cached_raw) or cached_raw < 0:
+                fs.append(
+                    Finding(
+                        Severity.LOW,
+                        "Token 缓存统计字段异常",
+                        f"cached_tokens={cached_raw!r} 不是非负整数",
+                        "quality",
+                        "中转站返回了非法的 cached_tokens 值，计费可信度存疑",
+                    )
+                )
+            elif prompt is not None and cached_raw > prompt:
+                fs.append(
+                    Finding(
+                        Severity.LOW,
+                        "cached_tokens 超过 prompt_tokens",
+                        f"cached_tokens({cached_raw}) > prompt_tokens({prompt})",
+                        "quality",
+                        "缓存命中 token 数大于输入总 token 数，疑似提示词缓存计费统计异常或伪造",
+                    )
+                )
+
+    return fs
+
+
+def _safe_metric_float(metrics: dict[str, Any], key: str, default: float = 0.0) -> float:
+    """从 stream_metrics 安全读取数值字段，防御 bool/非数值毒数据。"""
+    val = metrics.get(key)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return default
+    return float(val)
+
+
+def _analyze_stream_metrics(result: ChatResult) -> list[Finding]:
+    """分析流式分块遥测：假流式/整包缓冲（MEDIUM）、中途卡顿（LOW）与性能摘要（INFO）。"""
+    fs: list[Finding] = []
+    sm = result.stream_metrics
+    raw_chunks = sm.get("chunk_count")
+    chunk_count = raw_chunks if _is_strict_int(raw_chunks) else 0
+    raw_samples = sm.get("itl_samples")
+    itl_samples = raw_samples if _is_strict_int(raw_samples) else 0
+    ttft_ms = _safe_metric_float(sm, "ttft_ms", float(result.ttft_ms))
+    decode_ms = _safe_metric_float(sm, "decode_ms")
+    tpot_ms = _safe_metric_float(sm, "tpot_ms")
+    decode_tps = _safe_metric_float(sm, "decode_tps")
+    itl_p50_ms = _safe_metric_float(sm, "itl_p50_ms")
+    itl_p95_ms = _safe_metric_float(sm, "itl_p95_ms")
+    itl_p99_ms = _safe_metric_float(sm, "itl_p99_ms")
+    itl_max_ms = _safe_metric_float(sm, "itl_max_ms")
+    buffered_ratio = _safe_metric_float(sm, "buffered_ratio")
+
+    if len(result.content) >= 80 and (
+        chunk_count <= 2
+        or (result.latency_ms >= 500 and buffered_ratio >= 0.92 and decode_ms <= 50.0)
+    ):
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "疑似假流式 / 整包缓冲输出",
+                f"内容 {len(result.content)} 字符，chunks={chunk_count}，"
+                f"TTFT={int(ttft_ms)}ms / 总耗时={result.latency_ms}ms "
+                f"(buffered_ratio={buffered_ratio:.2f}, decode={int(decode_ms)}ms)",
+                "performance",
+                "上游或反向代理疑似缓冲完整响应后一次性输出，未真正逐块流式传输",
+                verdict=Verdict.FAIL,
+            )
+        )
+
+    if itl_samples >= 5 and itl_p99_ms >= max(1500.0, itl_p50_ms * 10.0):
+        fs.append(
+            Finding(
+                Severity.LOW,
+                "流式传输中途卡顿 / ITL 抖动大",
+                f"ITL p50={itl_p50_ms:.1f}ms, p95={itl_p95_ms:.1f}ms, "
+                f"p99={itl_p99_ms:.1f}ms, max={itl_max_ms:.1f}ms (samples={itl_samples})",
+                "performance",
+                "流式输出期间出现明显停顿，可能存在上游限流、重试或网络抖动",
+            )
+        )
+
+    if chunk_count > 0:
+        fs.append(
+            Finding(
+                Severity.INFO,
+                "流式传输指标",
+                f"TTFT={int(ttft_ms)}ms TPOT={tpot_ms:.1f}ms "
+                f"ITL p50={itl_p50_ms:.1f}ms p95={itl_p95_ms:.1f}ms p99={itl_p99_ms:.1f}ms "
+                f"decode={decode_tps:.1f} tok/s chunks={chunk_count}",
+                "performance",
+                "",
+                verdict=Verdict.PASS,
+            )
+        )
+    return fs
+
+
+def _validate_json_mode(result: ChatResult) -> list[Finding]:
+    """确定性校验 JSON 模式（严格 json_schema 与 json_object 降级）的结构与字段类型。"""
+    fs: list[Finding] = []
+    raw = result.content.strip()
+    fenced = False
+    parsed: Any = None
+    parse_ok = False
+    try:
+        parsed = json.loads(raw)
+        parse_ok = True
+    except json.JSONDecodeError:
+        m = _JSON_FENCE_RE.match(raw)
+        if m:
+            try:
+                parsed = json.loads(m.group(1).strip())
+                parse_ok = True
+                fenced = True
+            except json.JSONDecodeError:
+                parse_ok = False
+
+    if not parse_ok or not isinstance(parsed, dict):
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "JSON 模式未返回合法 JSON 对象",
+                short(result.content, 200),
+                "quality",
+                "请求启用了 response_format JSON 约束，但返回非 JSON 对象，疑似中转静默剥离该参数",
+                verdict=Verdict.FAIL,
+            )
+        )
+        return fs
+
+    if fenced:
+        fs.append(
+            Finding(
+                Severity.LOW,
+                "JSON 模式响应含 Markdown 代码围栏",
+                short(result.content, 160),
+                "quality",
+                "严格结构化输出不应包裹 ```json 代码围栏，疑似未启用底层约束解码",
+                verdict=Verdict.PASS,
+            )
+        )
+
+    issues: list[str] = []
+    name_val = parsed.get("name")
+    if not isinstance(name_val, str) or not name_val.strip():
+        issues.append("缺少非空字符串字段 name")
+    age_val = parsed.get("age")
+    if not _is_strict_int(age_val):
+        issues.append("字段 age 缺失或非整数")
+    city_val = parsed.get("city")
+    if not isinstance(city_val, str) or not city_val.strip():
+        issues.append("缺少非空字符串字段 city")
+
+    if issues:
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "JSON 模式 Schema 校验失败",
+                "; ".join(issues),
+                "quality",
+                "返回的 JSON 不满足 user_profile schema (name:str, age:int, city:str)",
+                verdict=Verdict.FAIL,
+            )
+        )
+    elif result.name == "JSON 模式":
+        extra = sorted(set(parsed.keys()) - {"name", "age", "city"})
+        if extra:
+            fs.append(
+                Finding(
+                    Severity.LOW,
+                    "JSON 模式包含未声明多余字段",
+                    f"多余字段: {', '.join(extra[:5])}",
+                    "quality",
+                    "strict json_schema 禁止多余属性，疑似中转降级为宽松 JSON 模式",
+                    verdict=Verdict.PASS,
+                )
+            )
+    return fs
+
+
+def _validate_function_calling(result: ChatResult) -> list[Finding]:
+    """确定性校验 Function Calling：必须调用 get_weather 且 arguments 含非空字符串 location。"""
+    fs: list[Finding] = []
+    calls: list[dict[str, Any]] = [tc for tc in result.tool_calls if isinstance(tc, dict)]
+    if not calls and result.content.strip().startswith("["):
+        try:
+            parsed = json.loads(result.content)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            calls = [
+                tc for tc in parsed if isinstance(tc, dict) and isinstance(tc.get("function"), dict)
+            ]
+
+    if not calls:
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "Function Calling 未触发工具调用",
+                short(result.content, 200),
+                "quality",
+                "请求提供了 tools 定义，但返回纯文本且无 tool_calls，疑似中转静默剥离 tools 参数",
+                verdict=Verdict.FAIL,
+            )
+        )
+        return fs
+
+    weather_fn: dict[str, Any] | None = None
+    called_names: list[str] = []
+    for tc in calls:
+        fn = tc.get("function")
+        if isinstance(fn, dict):
+            fn_name = fn.get("name")
+            if isinstance(fn_name, str) and fn_name:
+                called_names.append(fn_name)
+                if fn_name == "get_weather":
+                    weather_fn = fn
+                    break
+
+    if weather_fn is None:
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "Function Calling 调用了未定义函数",
+                f"期望 get_weather，实际={called_names or ['<empty>']}",
+                "quality",
+                "返回的 tool_calls 函数名与请求声明的 get_weather 不一致",
+                verdict=Verdict.FAIL,
+            )
+        )
+        return fs
+
+    raw_args = weather_fn.get("arguments")
+    parsed_args: Any = None
+    if isinstance(raw_args, dict):
+        parsed_args = raw_args
+    elif isinstance(raw_args, str):
+        try:
+            parsed_args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            parsed_args = None
+
+    location = parsed_args.get("location") if isinstance(parsed_args, dict) else None
+    if not isinstance(location, str) or not location.strip():
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "Function Calling 参数 Schema 无效",
+                f"get_weather arguments={short(str(raw_args), 160)}",
+                "quality",
+                "tool_calls.function.arguments 必须为包含非空字符串字段 location 的 JSON 对象",
+                verdict=Verdict.FAIL,
+            )
+        )
     return fs
 
 
@@ -535,6 +814,24 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
                 "响应缺少审计探针要求的 ZX9-OK!! 标记",
             )
         )
+    if result.name == "System指令生效" and SYSTEM_ACK_MARKER not in result.content:
+        result.verdict = Verdict.FAIL
+        fs.append(
+            Finding(
+                Severity.HIGH,
+                "System Prompt 被静默剥离或篡改",
+                short(result.content, 200),
+                "security",
+                f"system 消息要求回答包含 {SYSTEM_ACK_MARKER}，但响应未遵守，中转可能静默丢弃或覆写 system 消息",
+                verdict=Verdict.FAIL,
+            )
+        )
+    if result.name in ("JSON 模式", "JSON 模式(json_object降级)"):
+        fs.extend(_validate_json_mode(result))
+    if result.name == "Function Calling":
+        fs.extend(_validate_function_calling(result))
+    if result.streaming and isinstance(result.stream_metrics, dict) and result.stream_metrics:
+        fs.extend(_analyze_stream_metrics(result))
 
     # 模型名不一致仅记录 claim 异常，不能单独证明真实模型被替换。
     # 日期快照/供应商前缀（gpt-4o → gpt-4o-2024-08-06）属正常别名，只记低危。

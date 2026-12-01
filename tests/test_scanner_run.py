@@ -73,6 +73,7 @@ class FakeClient:
         self.raise_for: dict[str, BaseException] = {}
         self.default_result = _cr()
         self.json_mode_fail = False
+        self.json_schema_only_fail = False
         self.tools_fail = False
         self.stream_result = _cr(
             name="流式响应", latency_ms=300, streaming=True, content="流式内容"
@@ -120,11 +121,28 @@ class FakeClient:
         if content == PROMPTS["json_mode"]:
             if response_format and self.json_mode_fail:
                 return _cr(ok=False, status=400, error="HTTP 400", content="")
-            return _cr(content='{"name":"张三"}')
+            if (
+                response_format
+                and response_format.get("type") == "json_schema"
+                and self.json_schema_only_fail
+            ):
+                return _cr(ok=False, status=400, error="HTTP 400", content="")
+            return _cr(content='{"name":"张三","age":28,"city":"北京"}')
         if content == PROMPTS["function_calling"]:
             if tools and self.tools_fail:
                 return _cr(ok=False, status=400, error="HTTP 400", content="")
-            return _cr(content='{"location":"北京"}')
+            return _cr(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": '{"location":"北京"}'},
+                    }
+                ],
+            )
+        if content == PROMPTS["system_ack_system"] and content not in self.script:
+            return _cr(content="[SYS-ACK-91] 你好！")
         if content == PROMPTS["compare"]:
             return _cr(model_req="claude-3", model_ret="claude-3", content='{"canary":"CMP-9"}')
         # 每次返回新对象——run_scan 会改写 r.name，复用同一对象会导致相互覆盖
@@ -290,6 +308,29 @@ def test_run_scan_json_mode_fallback(fake) -> None:
     names = [r.name for r in result.results]
     assert "JSON 模式" in names
     assert "JSON 模式(纯文本降级)" in names
+
+
+def test_run_scan_json_schema_downgrades_to_json_object(fake) -> None:
+    """严格 json_schema 被拒时先降级为 json_object，成功则不再退化为纯文本。"""
+    fake.json_schema_only_fail = True
+    result = _scan(_cfg())
+    titles = [f.title for f in result.findings]
+    assert any("不兼容严格 json_schema" in t for t in titles)
+    names = [r.name for r in result.results]
+    assert "JSON 模式(json_object降级)" in names
+    assert "JSON 模式(纯文本降级)" not in names
+
+
+def test_run_scan_system_ack_probe_and_suite_version(fake) -> None:
+    """探针套件升级到 2026.12.1，包含 System指令生效 并在被剥离时产生 HIGH 发现。"""
+    assert scanner.PROBE_SUITE_VERSION == "2026.12.1"
+    fake.script[PROMPTS["system_ack_system"]] = _cr(content="你好！")
+    result = _scan(_cfg(samples=0))
+    assert any(r.name == "System指令生效" for r in result.results)
+    assert any(
+        f.title == "System Prompt 被静默剥离或篡改" and f.severity == Severity.HIGH
+        for f in result.findings
+    )
 
 
 def test_run_scan_function_calling_fallback(fake) -> None:

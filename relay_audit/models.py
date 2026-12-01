@@ -83,6 +83,8 @@ class ChatResult:
     response_sha256: str = ""
     finish_reason: str = ""
     request_chars: int = 0  # 请求体字节数，用于识别 token 用量虚报
+    tool_calls: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    stream_metrics: dict[str, Any] = dataclasses.field(default_factory=dict)
     _initialized: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
     _explicit_verdict: bool = dataclasses.field(
         default=False, init=False, repr=False, compare=False
@@ -367,6 +369,7 @@ class ScanResult:
                     "status": r.status,
                     "latency_ms": r.latency_ms,
                     "ttft_ms": r.ttft_ms or None,
+                    "stream_metrics": dict(r.stream_metrics) if r.stream_metrics else None,
                     "model_req": r.model_req,
                     "model_ret": r.model_ret or None,  # 兼容字段，等价于 claim.model
                     "claim": r.claim,

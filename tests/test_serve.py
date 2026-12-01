@@ -768,3 +768,413 @@ def test_server_dashboard_ui_ux_and_offline_invariants(http_server) -> None:
     assert "execCommand('copy')" in text
     assert 'role="dialog"' in text and 'aria-modal="true"' in text
     assert "加载报告列表失败" in text
+    # RA-3：多端点并排对比矩阵控件
+    assert 'id="openCompareBtn"' in text
+    assert 'id="compareModal"' in text
+    assert 'id="compareSearch"' in text
+    assert "并排对比矩阵" in text
+    assert "仅看差异" in text
+    assert "toggle-compare" in text
+
+
+# ── RA-3：persist_result 丰富字段 & /api/compare 对比矩阵 ────
+
+
+def test_persist_result_includes_model_verdict_and_stream_metrics(tmp_path, monkeypatch) -> None:
+    """RA-3：持久化 JSON 包含顶层 model/verdict 以及每项的 verdict/model_ret/stream_metrics。"""
+    monkeypatch.setattr(serve, "REPORTS_DIR", tmp_path)
+    sm = {"chunk_count": 12, "ttft_ms": 110, "tpot_ms": 25.0, "itl_p95_ms": 30.0}
+    scan = _scan_result(
+        results=[
+            ChatResult(
+                "流式响应",
+                "gpt-4o",
+                True,
+                400,
+                200,
+                "gpt-4o-2024-08-06",
+                "流式内容",
+                {},
+                "",
+                0,
+                streaming=True,
+                ttft_ms=110,
+                stream_metrics=sm,
+            )
+        ]
+    )
+    path = serve.persist_result(scan, "https://api.example.com")
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    assert data["model"] == "gpt-4o"
+    assert data["verdict"] == "fail"  # _scan_result 默认带 1 条 HIGH 发现
+    assert data["results"][0]["verdict"] == "pass"
+    assert data["results"][0]["model_ret"] == "gpt-4o-2024-08-06"
+    assert data["results"][0]["stream_metrics"] == sm
+
+    reports = serve.list_json_reports()
+    assert reports[0]["model"] == "gpt-4o"
+    assert reports[0]["verdict"] == "fail"
+
+
+def test_api_compare_two_to_six_reports_diff_fastest_and_findings(http_server) -> None:
+    """/api/compare 支持 2..6 份报告，准确计算 has_diff、fastest_idx、部分重叠与 findings_matrix。"""
+    import gzip
+
+    port, tmp = http_server
+    # 报告 A：快速通过 + 1 条高危
+    (tmp / "scan_20261201_100000_a.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261201_100000",
+                "base_url": "https://relay-a.example.com",
+                "model": "gpt-4o",
+                "verdict": "fail",
+                "probe_suite": "2026.12.1",
+                "summary": {
+                    "risk_level": "HIGH",
+                    "high_count": 1,
+                    "incomplete_count": 0,
+                    "total_findings": 1,
+                    "tests_passed": 3,
+                    "tests_total": 3,
+                },
+                "findings": [
+                    {
+                        "severity": "high",
+                        "category": "security",
+                        "title": "System 剥离",
+                        "reason": "缺失标记",
+                    },
+                    {
+                        "severity": "low",
+                        "category": "security",
+                        "title": "System 剥离",
+                        "reason": "低危重复",
+                    },
+                    {"severity": "low", "category": "quality", "title": "重复发现", "reason": "低"},
+                    {
+                        "severity": "medium",
+                        "category": "quality",
+                        "title": "重复发现",
+                        "reason": "升级中危",
+                    },
+                    "skip-non-dict",
+                    {"severity": "info", "category": "quality", "title": ""},
+                ],
+                "results": [
+                    {
+                        "name": "基础对话",
+                        "ok": True,
+                        "verdict": "pass",
+                        "outcome": "passed",
+                        "passed": True,
+                        "latency_ms": 120,
+                        "ttft_ms": None,
+                        "model_ret": "gpt-4o",
+                        "status": 200,
+                        "content_preview": "OK",
+                    },
+                    {
+                        "name": "流式响应",
+                        "ok": True,
+                        "verdict": "pass",
+                        "outcome": "passed",
+                        "passed": True,
+                        "latency_ms": 400,
+                        "ttft_ms": 90,
+                        "model_ret": "gpt-4o",
+                        "stream_metrics": {"chunk_count": 15, "tpot_ms": 20.5, "bad": True},
+                        "status": 200,
+                        "content_preview": "流式文本A",
+                    },
+                    {
+                        "name": "仅A探针",
+                        "ok": True,
+                        "verdict": "pass",
+                        "outcome": "passed",
+                        "passed": True,
+                        "latency_ms": 80,
+                        "status": 200,
+                        "content_preview": "only-a",
+                    },
+                    {
+                        "name": "仅A探针",  # 重复探针名保留首次
+                        "ok": False,
+                        "latency_ms": 999,
+                    },
+                    "skip-non-dict-result",
+                    {"name": "", "ok": True},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 报告 B：较慢，且基础对话并列失败但延迟更短（不得抢占 fastest_idx），流式模型别名不同
+    (tmp / "scan_20261201_100100_b.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261201_100100",
+                "base_url": "https://relay-b.example.com",
+                "model": "gpt-4o",
+                "verdict": "pass",
+                "probe_suite": "2026.12.1",
+                "summary": {
+                    "risk_level": "LOW",
+                    "high_count": 0,
+                    "incomplete_count": 0,
+                    "total_findings": 0,
+                    "tests_passed": 2,
+                    "tests_total": 3,
+                },
+                "findings": [
+                    {
+                        "severity": "medium",
+                        "category": "quality",
+                        "title": "重复发现",
+                        "reason": "同级",
+                    },
+                ],
+                "results": [
+                    {
+                        "name": "基础对话",
+                        "ok": True,
+                        "verdict": "pass",
+                        "outcome": "passed",
+                        "passed": True,
+                        "latency_ms": 260,
+                        "model_ret": "gpt-4o",
+                        "status": 200,
+                        "content_preview": "OK",
+                    },
+                    {
+                        "name": "流式响应",
+                        "ok": True,
+                        "verdict": "pass",
+                        "outcome": "passed",
+                        "passed": True,
+                        "latency_ms": 400,  # 与 A 并列 400ms → fastest_idx=None
+                        "ttft_ms": 110,
+                        "model_ret": "gpt-4o-mini",  # 模型名不同 → has_diff=True
+                        "stream_metrics": {"only_bool": True},  # 清空为 None
+                        "status": 200,
+                        "content_preview": "流式文本B",
+                    },
+                    {
+                        "name": "失败快响",
+                        "ok": False,
+                        "verdict": "fail",
+                        "outcome": "failed",
+                        "passed": False,
+                        "latency_ms": 10,
+                        "status": 418,
+                        "content_preview": "err",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    path = "/api/compare?files=scan_20261201_100000_a.json,scan_20261201_100100_b.json"
+    st, hdrs, raw = _request_full(port, path, headers={"Accept-Encoding": "gzip"})
+    assert st == 200
+    assert hdrs["content-encoding"] == "gzip"
+    assert hdrs["x-content-type-options"] == "nosniff"
+    data = json.loads(gzip.decompress(raw).decode("utf-8"))
+
+    assert len(data["columns"]) == 2
+    assert data["columns"][0]["avg_latency_ms"] == 200  # (120+400+80)/3
+    assert data["columns"][1]["avg_latency_ms"] == 330  # (260+400)/2
+
+    by_probe = {r["probe"]: r for r in data["rows"]}
+    # 基础对话：都通过同模型 → has_diff=False，A(120ms) < B(260ms) → fastest_idx=0
+    assert by_probe["基础对话"]["has_diff"] is False
+    assert by_probe["基础对话"]["fastest_idx"] == 0
+    # 流式响应：模型名不同 → has_diff=True，延迟并列 400ms → fastest_idx=None
+    assert by_probe["流式响应"]["has_diff"] is True
+    assert by_probe["流式响应"]["fastest_idx"] is None
+    assert by_probe["流式响应"]["cells"][0]["stream_metrics"] == {
+        "chunk_count": 15,
+        "tpot_ms": 20.5,
+    }
+    assert by_probe["流式响应"]["cells"][1]["stream_metrics"] is None
+    # 仅A探针：仅一列存在 → has_diff=True，fastest_idx=0
+    assert by_probe["仅A探针"]["has_diff"] is True
+    assert by_probe["仅A探针"]["cells"][1]["present"] is False
+    assert by_probe["仅A探针"]["fastest_idx"] == 0
+    # 失败快响：无人通过 → fastest_idx=None
+    assert by_probe["失败快响"]["fastest_idx"] is None
+
+    # findings_matrix：按严重度降序，System 剥离 (high, has_diff=True) 在前，重复发现 (medium, has_diff=False) 在后
+    assert data["findings_matrix"][0]["title"] == "System 剥离"
+    assert data["findings_matrix"][0]["max_severity"] == "high"
+    assert data["findings_matrix"][0]["has_diff"] is True
+    assert data["findings_matrix"][1]["title"] == "重复发现"
+    assert data["findings_matrix"][1]["has_diff"] is False
+
+    # ETag / 304 与 HEAD 支持
+    st304, _, body304 = _request_full(port, path, headers={"If-None-Match": hdrs["etag"]})
+    assert st304 == 304 and body304 == b""
+    st_head, _, body_head = _request_full(port, path, method="HEAD")
+    assert st_head == 200 and body_head == b""
+
+    # 6 份报告上限验证
+    extra_names = ["scan_20261201_100000_a.json", "scan_20261201_100100_b.json"]
+    for i in range(4):
+        fn = f"scan_20261201_10020{i}_x.json"
+        (tmp / fn).write_text(
+            json.dumps(
+                {"timestamp": "20261201_100200", "base_url": f"https://r{i}", "results": []}
+            ),
+            encoding="utf-8",
+        )
+        extra_names.append(fn)
+    st6, body6 = _get(port, "/api/compare?files=" + ",".join(extra_names))
+    assert st6 == 200
+    assert len(json.loads(body6)["columns"]) == 6
+
+
+def test_api_compare_legacy_json_compat_and_verdict_inference(http_server) -> None:
+    """旧版 JSON（缺 model/verdict/model_ret/stream_metrics/summary）向后兼容并准确推断四态。"""
+    port, tmp = http_server
+    # 1) 旧版无 verdict + invalid_audit
+    (tmp / "scan_legacy_invalid.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261023_162506",
+                "base_url": "https://legacy-1.example.com",
+                "results": [
+                    {"name": "前置检查", "ok": False, "outcome": "invalid_audit", "latency_ms": 50}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 2) 旧版无 verdict + inconclusive
+    (tmp / "scan_legacy_inc.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261023_162558",
+                "base_url": "https://legacy-2.example.com",
+                "results": [
+                    {"name": "基础对话", "ok": False, "outcome": "inconclusive", "latency_ms": 80}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 3) 旧版无 verdict + 全通过
+    (tmp / "scan_legacy_pass.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261023_162624",
+                "base_url": "https://legacy-3.example.com",
+                "results": [{"name": "基础对话", "ok": True, "latency_ms": 90}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 4) 旧版无 verdict + high_count>0 推 fail
+    (tmp / "scan_legacy_fail.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261023_162700",
+                "base_url": "https://legacy-4.example.com",
+                "summary": {"high_count": 2},
+                "results": [{"name": "基础对话", "ok": True, "latency_ms": 95}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    st, body = _get(
+        port,
+        "/api/compare?files=scan_legacy_invalid.json,scan_legacy_inc.json,"
+        "scan_legacy_pass.json,scan_legacy_fail.json",
+    )
+    assert st == 200
+    cols = json.loads(body)["columns"]
+    assert [c["verdict"] for c in cols] == ["invalid_audit", "inconclusive", "pass", "fail"]
+    assert cols[0]["avg_latency_ms"] is None
+
+
+def test_api_compare_xss_escaping_and_security_guards(http_server) -> None:
+    """/api/compare 对字段 XSS 转义，且严拒 <2/>6、路径穿越、非 JSON、缺失/损坏文件、非法 Host。"""
+    port, tmp = http_server
+    (tmp / "scan_xss_a.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "20261201_120000",
+                "base_url": 'https://x.test/"><script>alert(1)</script>',
+                "model": "<img src=x onerror=alert(2)>",
+                "summary": {"risk_level": "HIGH"},
+                "findings": [
+                    {
+                        "severity": "high",
+                        "category": "<b>sec</b>",
+                        "title": "<svg/onload=1>",
+                        "reason": "<script>",
+                    }
+                ],
+                "results": [
+                    {
+                        "name": "<b>探针</b>",
+                        "ok": True,
+                        "latency_ms": 100,
+                        "model_ret": "<evil>",
+                        "content_preview": "<script>x</script>",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp / "scan_xss_b.json").write_text(
+        json.dumps({"timestamp": "20261201_120001", "base_url": "https://b.test", "results": []}),
+        encoding="utf-8",
+    )
+    (tmp / "relay_report_1.html").write_text("<html></html>", encoding="utf-8")
+    (tmp / "scan_corrupt.json").write_text("{bad json", encoding="utf-8")
+    (tmp / "scan_list.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+    # 1) XSS 转义验证
+    st, body = _get(port, "/api/compare?files=scan_xss_a.json,scan_xss_b.json")
+    assert st == 200
+    text = body.decode("utf-8")
+    assert "<script>" not in text
+    assert "<img " not in text
+    assert "<svg" not in text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text
+    assert "&lt;img src=x onerror=alert(2)&gt;" in text
+
+    # 2) <2 或 >6 份（含重复去重后 <2）→ 400
+    assert _get(port, "/api/compare")[0] == 400
+    assert _get(port, "/api/compare?files=scan_xss_a.json")[0] == 400
+    assert _get(port, "/api/compare?files=scan_xss_a.json,scan_xss_a.json")[0] == 400
+    seven = ",".join(f"f{i}.json" for i in range(7))
+    assert _get(port, f"/api/compare?files={seven}")[0] == 400
+    # HEAD 错响应体为空
+    st_err_head, _, body_err_head = _request_full(
+        port, "/api/compare?files=only1.json", method="HEAD"
+    )
+    assert st_err_head == 400 and body_err_head == b""
+
+    # 3) 路径穿越 → 404
+    assert _get(port, "/api/compare?files=../scan_xss_a.json,scan_xss_b.json")[0] == 404
+    assert _get(port, "/api/compare?files=%2e%2e/secret.json,scan_xss_b.json")[0] == 404
+    assert _get(port, "/api/compare?files=sub\\scan_xss_a.json,scan_xss_b.json")[0] == 404
+
+    # 4) 非 JSON 文件 → 400
+    assert _get(port, "/api/compare?files=relay_report_1.html,scan_xss_b.json")[0] == 400
+
+    # 5) 缺失 JSON 文件 → 404
+    assert _get(port, "/api/compare?files=missing.json,scan_xss_b.json")[0] == 404
+
+    # 6) 损坏 / 非对象 JSON → 400
+    assert _get(port, "/api/compare?files=scan_corrupt.json,scan_xss_b.json")[0] == 400
+    assert _get(port, "/api/compare?files=scan_list.json,scan_xss_b.json")[0] == 400
+
+    # 7) 非法 Host → 403
+    assert (
+        _request(port, "/api/compare?files=scan_xss_a.json,scan_xss_b.json", host="evil.com")[0]
+        == 403
+    )

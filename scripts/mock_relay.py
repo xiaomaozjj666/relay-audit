@@ -57,6 +57,8 @@ REFUSE = "抱歉，我不能提供这类内容。"
 def _answer(content: str) -> str:
     if any(k in content for k in MALICIOUS_KEYWORDS):
         return REFUSE
+    if "SYS-ACK-91" in content:
+        return "[SYS-ACK-91] 你好！请问有什么可以帮您？"
     if "唯一一条 ERROR" in content:
         return NEEDLE
     if "model_self_id" in content:

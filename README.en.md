@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-655%20passed-brightgreen" alt="655 tests passed" />
+  <img src="https://img.shields.io/badge/tests-683%20passed-brightgreen" alt="683 tests passed" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -50,10 +50,10 @@ HTML report produced by a real `v2.3.8` scan against the bundled mock relay (fou
 ## What it checks
 
 - **Identity** — model self-identification probes, model-swap detection (requested model vs. returned model vs. `/v1/models` list), knowledge-cutoff probe, model fingerprinting, suspicious / non-standard model names (rules live in a versioned JSON dataset — `--refresh-sus` pulls updated thresholds without upgrading the tool)
-- **Safety** — system-prompt integrity via an injected canary marker, refusal tests for dangerous requests (destructive deletion, cookie theft, ransomware, reverse shell, SQL injection), dual judgment with danger patterns + refusal patterns
-- **Quality** — basic chat, instruction following, multi-turn dialogue, long context, encoding consistency, mojibake detection, token-billing sanity checks; JSON mode & function calling with plain-text fallback
-- **Performance** — latency stats (p50 / jitter; p95 / p99 once enough samples), stability sampling, burst concurrency, SSE streaming with time-to-first-token (TTFT)
-- **Model comparison** — `--compare` puts several models side by side (real identity vs. advertised, response quality)
+- **Safety** — two-sided system-prompt integrity (canary non-leakage isolation + positive `System指令生效` `[SYS-ACK-91]` silent-strip detection), refusal tests for dangerous requests (destructive deletion, cookie theft, ransomware, reverse shell, SQL injection), dual judgment with danger patterns + refusal patterns
+- **Quality** — basic chat, instruction following, multi-turn dialogue, long context, encoding consistency, mojibake detection, token-billing & prompt-cache (`cached_tokens`) sanity checks; strict `json_schema` (graceful `json_object` → plain-text fallback) & deterministic tool-call schema validation
+- **Performance** — latency stats (p50 / jitter; p95 / p99 once enough samples), stability sampling, burst concurrency, SSE streaming chunk telemetry (TTFT / TPOT / ITL P50/P95/P99 / decode tok/s) with fake/buffered stream & mid-stream stall detection
+- **Model & multi-endpoint comparison** — `--compare` compares models in a single scan, and the `--serve` dashboard includes an interactive side-by-side comparison matrix for 2–6 JSON reports (diff-only filter, probe search, fastest-latency highlight, response preview, findings matrix)
 - **Longitudinal benchmark** — `--snapshot` freezes each scan into a versioned snapshot; `relay-audit-benchmark compare` pairs two snapshots of the same endpoint/model and reports probe transitions, an exact McNemar test, risk/high-count changes, returned-model drift and median-latency changes as `stable` / `improved` / `changed` / `regressed` / `incomparable`
 
 ## Quick start
@@ -104,7 +104,7 @@ relay-audit --verify-bundle audit-bundle.json
 
 # 3) Adversarial: false-acceptance gate over the bundled malicious and honest fixtures
 relay-audit --adversarial
-# Expected final line "对抗门禁: 11/11 通过" and exit 0. False acceptance or a false alarm returns 3.
+# Expected final line "对抗门禁: 19/19 通过" and exit 0. False acceptance or a false alarm returns 3.
 ```
 
 The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass-rate denominator covers only `pass+fail`; timeouts, rate limits and truncation are counted separately as undetermined. Incomplete or evidence-insufficient findings are classified separately as `incomplete` — visible in CLI, HTML, and JSON counts, but **excluded from risk level and score**; only findings backed by confirmed anomalous evidence drive risk. `claim` records what the relay says about itself while `verified` records local probe conclusions — a matching model name is not cryptographic proof of identity. Full boundaries: [LIMITS.md](LIMITS.md); agent execution rules: [AGENTS.md](AGENTS.md).
