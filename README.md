@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-723%20passed-brightgreen" alt="723 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/tests-759%20passed-brightgreen" alt="759 项自动化测试通过" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>

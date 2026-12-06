@@ -97,6 +97,8 @@ class ChatResult:
     request_chars: int = 0  # 请求体字节数，用于识别 token 用量虚报
     tool_calls: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     stream_metrics: dict[str, Any] = dataclasses.field(default_factory=dict)
+    system_fingerprint: str = ""
+    response_headers: dict[str, str] = dataclasses.field(default_factory=dict)
     _initialized: bool = dataclasses.field(default=False, init=False, repr=False, compare=False)
     _explicit_verdict: bool = dataclasses.field(
         default=False, init=False, repr=False, compare=False
@@ -195,12 +197,15 @@ class ChatResult:
     @property
     def claim(self) -> dict[str, Any]:
         """中继自称的元数据，仅记录、不背书。"""
-        return {
+        data: dict[str, Any] = {
             "model": self.model_ret or None,
             "id": self.raw_id or None,
             "created": self.created or None,
             "usage": self.usage or None,
         }
+        if self.system_fingerprint:
+            data["system_fingerprint"] = self.system_fingerprint
+        return data
 
     @property
     def verified(self) -> dict[str, Any]:
@@ -387,6 +392,14 @@ class ScanResult:
                     "stream_metrics": dict(r.stream_metrics) if r.stream_metrics else None,
                     "model_req": r.model_req,
                     "model_ret": r.model_ret or None,  # 兼容字段，等价于 claim.model
+                    "system_fingerprint": redact(r.system_fingerprint)
+                    if r.system_fingerprint
+                    else None,
+                    "response_headers": (
+                        {k: redact(str(v))[:200] for k, v in r.response_headers.items()}
+                        if r.response_headers
+                        else None
+                    ),
                     "claim": r.claim,
                     "verified": r.verified,
                     "tokens_per_second": round(r.tokens_per_second, 1),

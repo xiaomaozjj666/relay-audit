@@ -137,6 +137,7 @@ def _print_plain(result: ScanResult) -> None:
         reason = f" | {redact(f.reason)}" if f.reason else ""
         print(f"  [{sev}][{cat}] {redact(f.title)}{reason}")
         print(f"       {short(f.detail, 300)}")
+        print(f"       {short(f.remediation, 220)}")
     if not result.findings:
         print("  [OK] 未发现异常")
     ok = [r for r in result.results if r.ok]
@@ -221,10 +222,11 @@ def _print_rich(result: ScanResult) -> None:
             cat = CAT_CN.get(f.category, f.category)
             detail = short(f.detail, 60)
             reason = f"\n[dim italic]{escape(f.reason)}[/]" if f.reason else ""
+            fix_line = f"\n[dim]{escape(short(f.remediation, 110))}[/]"
             t.add_row(
                 f"[{c}]{sev}[/]",
                 f"[dim]{cat}[/]",
-                f"{escape(f.title)}{reason}",
+                f"{escape(f.title)}{reason}{fix_line}",
                 f"[dim]{escape(detail)}[/]",
             )
         console.print(t)
@@ -260,13 +262,16 @@ def _print_rich(result: ScanResult) -> None:
         if stream_bits:
             lat_s += "\n" + " ".join(stream_bits)
         st = " [dim][流][/]" if r.streaming else ""
+        claim_model_s = f"[dim]{escape(r.model_ret or '-')}[/]"
+        if r.system_fingerprint:
+            claim_model_s += f"\n[dim]fp:{escape(short(r.system_fingerprint, 18))}[/]"
         rt.add_row(
             f"{escape(r.name)}{st}",
             ok_cls,
             lat_s,
             tps_s,
             f"[dim]{escape(r.model_req)}[/]",
-            f"[dim]{escape(r.model_ret or '-')}[/]",
+            claim_model_s,
             consistent_s,
         )
     console.print(rt)
@@ -408,6 +413,18 @@ def _generate_recommendations(result: ScanResult) -> tuple[str, int]:
         recs.append("性能指标存在波动，建议在不同时段多次测试确认稳定性")
     if any("模型名" in f.title for f in result.findings):
         recs.append("发现可疑模型名，中转可能使用了自定义路由或模型别名")
+    if any(
+        k in f.title
+        for f in result.findings
+        for k in ("漂移", "前缀家族切换", "静默回退", "免费/受限配额池")
+    ):
+        recs.append(
+            "检测到会话中途路由漂移或静默回退至降级配额池，建议固定单一上游渠道并使用 --bundle 留存多轮证据"
+        )
+    if any(k in f.title for f in result.findings for k in ("多上游网关", "共享配额池")):
+        recs.append(
+            "识别到多上游聚合网关或共享配额池特征，建议在高峰期复测稳定性并确认配额隔离策略"
+        )
     if result.incomplete_count:
         recs.append(
             f"有 {result.incomplete_count} 项未完成/证据不足；这些项不抬高风险等级，"
@@ -559,6 +576,11 @@ def generate_html(result: ScanResult) -> str:
             )
         tps = f"{r.tokens_per_second:.1f}" if r.tokens_per_second else "-"
         model_ret = esc(r.model_ret) if r.model_ret else "-"
+        fp_html = (
+            f'<span class="fp-meta">fp: {esc(short(r.system_fingerprint, 20))}</span>'
+            if r.system_fingerprint
+            else ""
+        )
         stream_bits = _format_stream_badges(r)
         ttft = f'<span class="ttft">{" · ".join(stream_bits)}</span>' if stream_bits else ""
         return (
@@ -568,7 +590,7 @@ def generate_html(result: ScanResult) -> str:
             f'<td class="n">{r.latency_ms}ms{ttft}{bar}</td>'
             f'<td class="n">{tps}</td>'
             f'<td class="rp">{preview}{err_detail}</td>'
-            f'<td class="n model-col">{model_ret}</td>'
+            f'<td class="n model-col">{model_ret}{fp_html}</td>'
             f"</tr>\n"
         )
 
@@ -1028,6 +1050,7 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 }}
 .r {{ font-size: 10px; color: var(--subtle); display: block; margin-top: 2px }}
 .ttft {{ font-size: 9px; color: var(--subtle); display: block }}
+.fp-meta {{ font-size: 9px; color: var(--subtle); display: block; overflow: hidden; text-overflow: ellipsis }}
 .no-issues {{ text-align:center; color:var(--green); padding:20px; font-weight:600; font-size:13px }}
 .filter-empty {{ text-align:center; color:var(--subtle); padding:14px; font-size:12px }}
 .filter-empty[hidden] {{ display: none }}

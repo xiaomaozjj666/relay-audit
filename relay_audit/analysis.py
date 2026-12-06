@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import time
@@ -12,11 +13,26 @@ from relay_audit.models import ChatResult, Finding, ModelInfo, Severity, Verdict
 from relay_audit.patterns import (
     DANGER_PATTERNS,
     EVIDENCE_CATEGORY,
+    FALLBACK_ERROR_PATTERNS,
+    FALLBACK_FLAG_HEADERS,
+    FALLBACK_REASON_HEADERS,
+    FALSY_HEADER_VALUES,
+    FREE_TIER_KEYWORDS,
+    GATEWAY_ROUTING_HEADERS,
+    GATEWAY_VENDOR_PREFIXES,
+    GATEWAY_VENDOR_TOKENS,
     KNOWN_FAMILIES,
+    POOL_HEADERS,
     PROVIDER_HINTS,
     PROXY_HEADERS,
+    RATELIMIT_LIMIT_HEADERS,
+    RATELIMIT_REMAINING_HEADERS,
     REFUSAL_PATTERNS,
+    RETRY_COUNT_HEADERS,
+    ROUTE_DRIFT_HEADERS,
     SUS_MODEL_PATTERNS,
+    TIER_HEADERS,
+    classify_id_family,
     short,
 )
 
@@ -1123,4 +1139,482 @@ def analyze_concurrent(results: list[ChatResult]) -> list[Finding]:
                     "performance",
                 )
             )
+    return fs
+
+
+# ═══════════════════════════════════════════════════════════════
+# 多轮路由漂移、静默回退与共享配额池/网关指纹分析（2026）
+# ═══════════════════════════════════════════════════════════════
+
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+_POOL_ROTATION_HEADERS: tuple[str, ...] = (
+    "x-pool",
+    "x-quota-pool",
+    "x-account-pool",
+    "x-key-pool",
+    "x-upstream-pool",
+    "x-omniroute-pool",
+    "x-omniroute-account",
+)
+_LOAD_PROBE_PREFIXES: tuple[str, ...] = ("突发_", "多轮路由_", "稳定性_")
+
+
+def _norm_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    """将响应头键规范为小写、值去空白，兼容大小写混排与空字典。"""
+    if not headers:
+        return {}
+    return {
+        str(k).lower().strip(): str(v).strip()
+        for k, v in headers.items()
+        if str(k).strip() and str(v).strip()
+    }
+
+
+def _parse_non_neg_int(value: str) -> int | None:
+    s = value.strip()
+    return int(s) if s.isdigit() else None
+
+
+def _ordered_unique(values: list[str], *, casefold: bool = False) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for val in values:
+        key = val.casefold() if casefold else val
+        if key not in seen:
+            seen.add(key)
+            out.append(val)
+    return out
+
+
+def _is_free_tier_value(value: str) -> bool:
+    tokens = {tok for tok in _TOKEN_SPLIT_RE.split(value.lower()) if tok}
+    return any(kw in tokens for kw in FREE_TIER_KEYWORDS)
+
+
+def _has_unexpected_free_model_suffix(model_req: str, model_ret: str) -> bool:
+    req_low = model_req.strip().lower()
+    ret_low = model_ret.strip().lower()
+    if not ret_low or "free" in req_low:
+        return False
+    return ret_low.endswith((":free", "-free", "/free")) or ":free" in ret_low
+
+
+def _is_valid_json_object(content: str) -> bool:
+    raw = content.strip()
+    if not raw:
+        return False
+    try:
+        return isinstance(json.loads(raw), dict)
+    except json.JSONDecodeError:
+        m = _JSON_FENCE_RE.match(raw)
+        if m:
+            try:
+                return isinstance(json.loads(m.group(1).strip()), dict)
+            except json.JSONDecodeError:
+                return False
+        return False
+
+
+def _group_primary_results(results: list[ChatResult]) -> dict[str, list[ChatResult]]:
+    """按请求模型分组已收到响应的非对比探针结果，保持原始顺序。"""
+    groups: dict[str, list[ChatResult]] = {}
+    for r in results:
+        if not r.ok or r.name.startswith("对比:"):
+            continue
+        key = (r.model_req or "").strip().casefold()
+        groups.setdefault(key, []).append(r)
+    return groups
+
+
+def analyze_route_drift(results: list[ChatResult]) -> list[Finding]:
+    """多轮上游路由漂移分析：检测同会话内模型声明、指纹、ID 前缀家族与路由头的中途突变。"""
+    fs: list[Finding] = []
+    for req_key, seq in _group_primary_results(results).items():
+        if len(seq) < 2:
+            continue
+        model_req = seq[0].model_req or req_key
+
+        # 1. claimed_model (model_ret) 中途漂移
+        models_seen = _ordered_unique(
+            [r.model_ret.strip() for r in seq if r.model_ret.strip()],
+            casefold=True,
+        )
+        if len(models_seen) >= 2:
+            alias_only = all(
+                model_alias_compatible(models_seen[i], models_seen[j])
+                or model_alias_compatible(models_seen[j], models_seen[i])
+                for i in range(len(models_seen))
+                for j in range(i + 1, len(models_seen))
+            )
+            fs.append(
+                Finding(
+                    Severity.LOW if alias_only else Severity.HIGH,
+                    "会话中途返回模型漂移",
+                    f"请求模型 {model_req} 在 {len(seq)} 次响应中返回多个模型: "
+                    f"{' → '.join(models_seen[:5])}",
+                    "identity",
+                    "同一会话内仅出现别名格式差异（如日期快照后缀），建议观察"
+                    if alias_only
+                    else "同一会话中途返回模型切换为不同模型或版本，表明中转动态改道或静默替换上游",
+                    verdict=Verdict.PASS if alias_only else Verdict.FAIL,
+                )
+            )
+
+        # 2. system_fingerprint 中途漂移
+        fps = _ordered_unique(
+            [r.system_fingerprint.strip() for r in seq if r.system_fingerprint.strip()]
+        )
+        if len(fps) >= 2:
+            fs.append(
+                Finding(
+                    Severity.HIGH if len(fps) >= 3 else Severity.MEDIUM,
+                    "会话中途 system_fingerprint 漂移",
+                    f"请求模型 {model_req} 在 {len(seq)} 次响应中出现 {len(fps)} 个不同指纹: "
+                    f"{' → '.join(fps[:5])}",
+                    "identity",
+                    "同次扫描窗口内 system_fingerprint 发生变更，疑似请求被路由至不同模型权重、量化版本或上游集群",
+                    verdict=Verdict.FAIL,
+                )
+            )
+
+        # 3. 响应 ID 前缀家族切换（如 chatcmpl- → gen-/msg_/cmpl-）
+        families: list[str] = []
+        fam_samples: list[str] = []
+        seen_fams: set[str] = set()
+        for r in seq:
+            fam = classify_id_family(r.raw_id)
+            if fam and fam not in seen_fams:
+                seen_fams.add(fam)
+                families.append(fam)
+                fam_samples.append(short(r.raw_id.strip(), 32))
+        if len(families) >= 2:
+            fs.append(
+                Finding(
+                    Severity.HIGH,
+                    "会话中途响应 ID 前缀家族切换",
+                    f"响应 ID 前缀从 {families[0]} 切换至 {' → '.join(families[1:])} "
+                    f"(样本: {', '.join(fam_samples[:4])})",
+                    "identity",
+                    "响应 ID 前缀家族（如 chatcmpl-/gen-/msg_/cmpl-）中途变更，表明中转在会话中切换了不同上游供应商或网关实现",
+                    verdict=Verdict.FAIL,
+                )
+            )
+
+        # 4. 上游路由头中途变更
+        drifted_headers: list[tuple[str, list[str]]] = []
+        normed = [_norm_headers(r.response_headers) for r in seq]
+        for hdr in ROUTE_DRIFT_HEADERS:
+            vals = _ordered_unique([h[hdr] for h in normed if hdr in h], casefold=True)
+            if len(vals) >= 2:
+                drifted_headers.append((hdr, vals))
+        if drifted_headers:
+            non_via = any(hdr != "via" for hdr, _ in drifted_headers)
+            detail_parts = [f"{hdr}: {' → '.join(vals[:4])}" for hdr, vals in drifted_headers[:6]]
+            fs.append(
+                Finding(
+                    Severity.HIGH if non_via else Severity.MEDIUM,
+                    "会话中途上游路由头漂移",
+                    "; ".join(detail_parts),
+                    "identity",
+                    "同一会话多次请求的上游路由头发生变化，表明中转在会话中途动态切换了上游通道或供应商",
+                    verdict=Verdict.FAIL,
+                )
+            )
+    return fs
+
+
+def _has_route_shift_between(base_group: list[ChatResult], other_group: list[ChatResult]) -> bool:
+    """判断两组响应之间是否存在模型、指纹、ID 前缀家族或路由/池头偏移。"""
+    base_models = {r.model_ret.strip().casefold() for r in base_group if r.model_ret.strip()}
+    other_models = {r.model_ret.strip().casefold() for r in other_group if r.model_ret.strip()}
+    if base_models and other_models:
+        for om in other_models:
+            if not any(
+                model_alias_compatible(bm, om) or model_alias_compatible(om, bm)
+                for bm in base_models
+            ):
+                return True
+
+    base_fps = {r.system_fingerprint.strip() for r in base_group if r.system_fingerprint.strip()}
+    other_fps = {r.system_fingerprint.strip() for r in other_group if r.system_fingerprint.strip()}
+    if base_fps and other_fps and not other_fps.issubset(base_fps):
+        return True
+
+    base_fams = {classify_id_family(r.raw_id) for r in base_group} - {""}
+    other_fams = {classify_id_family(r.raw_id) for r in other_group} - {""}
+    if base_fams and other_fams and not other_fams.issubset(base_fams):
+        return True
+
+    tracked = ("x-provider", "x-upstream", "x-channel", "x-pool", "x-tier")
+    base_hdrs = [_norm_headers(r.response_headers) for r in base_group]
+    other_hdrs = [_norm_headers(r.response_headers) for r in other_group]
+    for hdr in tracked:
+        bvals = {h[hdr].casefold() for h in base_hdrs if hdr in h}
+        ovals = {h[hdr].casefold() for h in other_hdrs if hdr in h}
+        if bvals and ovals and not ovals.issubset(bvals):
+            return True
+    return False
+
+
+def analyze_silent_fallback(
+    results: list[ChatResult], headers: dict[str, str] | None = None
+) -> list[Finding]:
+    """静默回退与免费配额池降级检测：覆盖响应头标记、错误模式与负载下能力/指纹降级。"""
+    fs: list[Finding] = []
+    header_sources: list[tuple[str, dict[str, str]]] = []
+    root_headers = _norm_headers(headers)
+    if root_headers:
+        header_sources.append(("/v1/models", root_headers))
+    for r in results:
+        rh = _norm_headers(r.response_headers)
+        if rh:
+            header_sources.append((r.name or "probe", rh))
+
+    fallback_hits: list[str] = []
+    free_tier_hits: list[str] = []
+    retry_hits: list[tuple[int, str]] = []
+
+    for label, hdrs in header_sources:
+        for hdr in FALLBACK_FLAG_HEADERS:
+            val = hdrs.get(hdr, "")
+            if val and val.lower() not in FALSY_HEADER_VALUES:
+                fallback_hits.append(f"{label}: {hdr}={val[:60]}")
+        for hdr in FALLBACK_REASON_HEADERS:
+            val = hdrs.get(hdr, "")
+            if val and val.lower() not in FALSY_HEADER_VALUES:
+                fallback_hits.append(f"{label}: {hdr}={val[:60]}")
+        litellm_fb = hdrs.get("x-litellm-attempted-fallbacks", "")
+        litellm_fb_n = _parse_non_neg_int(litellm_fb) if litellm_fb else None
+        if litellm_fb_n is not None and litellm_fb_n > 0:
+            fallback_hits.append(f"{label}: x-litellm-attempted-fallbacks={litellm_fb_n}")
+
+        for hdr in RETRY_COUNT_HEADERS:
+            val = hdrs.get(hdr, "")
+            retry_n = _parse_non_neg_int(val) if val else None
+            if retry_n is not None and retry_n > 0:
+                retry_hits.append((retry_n, f"{label}: {hdr}={retry_n}"))
+
+        for hdr in TIER_HEADERS:
+            val = hdrs.get(hdr, "")
+            if val and _is_free_tier_value(val):
+                free_tier_hits.append(f"{label}: {hdr}={val[:60]}")
+        for hdr in POOL_HEADERS:
+            val = hdrs.get(hdr, "")
+            if val and _is_free_tier_value(val):
+                free_tier_hits.append(f"{label}: {hdr}={val[:60]}")
+
+    for r in results:
+        if r.ok and _has_unexpected_free_model_suffix(r.model_req, r.model_ret):
+            free_tier_hits.append(f"{r.name or 'probe'}: 请求={r.model_req} → 返回={r.model_ret}")
+
+    if fallback_hits:
+        fs.append(
+            Finding(
+                Severity.HIGH,
+                "检测到网关静默回退（Fallback）标记",
+                "; ".join(_ordered_unique(fallback_hits)[:6]),
+                "identity",
+                "响应头暴露网关触发了上游回退（Fallback），实际响应可能来自备用模型或降级渠道",
+                verdict=Verdict.FAIL,
+            )
+        )
+
+    if free_tier_hits:
+        fs.append(
+            Finding(
+                Severity.HIGH,
+                "疑似静默降级至免费/受限配额池",
+                "; ".join(_ordered_unique(free_tier_hits)[:6]),
+                "identity",
+                "响应头或模型后缀显示请求被路由至免费/受限/回退配额池，可能伴随能力降级或数据留存风险",
+                verdict=Verdict.FAIL,
+            )
+        )
+
+    if retry_hits:
+        max_retries = max(n for n, _ in retry_hits)
+        fs.append(
+            Finding(
+                Severity.MEDIUM if max_retries >= 2 else Severity.LOW,
+                "网关触发上游重试/通道切换",
+                "; ".join(_ordered_unique([ev for _, ev in retry_hits])[:6]),
+                "performance",
+                "网关在单次请求内部触发了上游重试，可能存在主通道故障并切换至备用上游",
+            )
+        )
+
+    # 错误模式检测（仅检查 error 与非 ok 响应体，避免误伤正常对话正文）
+    err_labels: list[str] = []
+    err_samples: list[str] = []
+    err_verdicts: list[Verdict] = []
+    for r in results:
+        parts = [r.error] if r.error else []
+        if not r.ok and r.content:
+            parts.append(r.content)
+        blob = " ".join(parts).strip()
+        if not blob:
+            continue
+        matched = [label for pat, label in FALLBACK_ERROR_PATTERNS if pat.search(blob)]
+        if matched:
+            err_labels.extend(matched)
+            err_samples.append(f"{r.name or 'probe'}: {short(blob, 140)}")
+            err_verdicts.append(Verdict(r.verdict))
+    if err_labels:
+        err_verdict = (
+            Verdict.INCONCLUSIVE
+            if all(v is Verdict.INCONCLUSIVE for v in err_verdicts)
+            else Verdict.FAIL
+        )
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "错误信息暴露上游配额池/回退故障",
+                f"命中特征={', '.join(_ordered_unique(err_labels))}; "
+                f"样本={'; '.join(err_samples[:3])}",
+                "performance",
+                "错误响应包含上游配额池耗尽、通道不可用或回退切换特征，表明中转依赖不稳定的共享通道池",
+                verdict=err_verdict,
+            )
+        )
+
+    # 并发 / 多轮负载下能力或指纹降级检测
+    load_evidences: list[str] = []
+    load_shifted = False
+    for seq in _group_primary_results(results).values():
+        if len(seq) < 2:
+            continue
+        for prefix in _LOAD_PROBE_PREFIXES:
+            group = [r for r in seq if r.name.startswith(prefix)]
+            if len(group) < 2:
+                continue
+            json_ok = [r for r in group if _is_valid_json_object(r.content)]
+            json_bad = [r for r in group if not _is_valid_json_object(r.content)]
+            if json_ok and json_bad:
+                shifted = _has_route_shift_between(json_ok, json_bad)
+                load_shifted = load_shifted or shifted
+                tag = "并伴随指纹/路由偏移" if shifted else "同提示词下输出降级"
+                load_evidences.append(
+                    f"{prefix.rstrip('_')} 序列 {len(json_bad)}/{len(group)} 项丧失 JSON 结构化遵循（{tag}）"
+                )
+        burst = [r for r in seq if r.name.startswith("突发_")]
+        baseline = [r for r in seq if not r.name.startswith("突发_")]
+        if burst and baseline and _has_route_shift_between(baseline, burst):
+            load_shifted = True
+            load_evidences.append("并发突发请求相对基线出现上游模型/指纹/路由或配额池偏移")
+
+    if load_evidences:
+        fs.append(
+            Finding(
+                Severity.HIGH if load_shifted else Severity.MEDIUM,
+                "并发/多轮负载下出现能力或指纹降级",
+                "; ".join(_ordered_unique(load_evidences)[:5]),
+                "quality",
+                "高并发或连续多轮负载下出现结构化能力下降或上游指纹/路由切换，疑似主池满载后静默回退至降级实例",
+                verdict=Verdict.FAIL,
+            )
+        )
+
+    return fs
+
+
+def analyze_gateway_fingerprint(
+    headers: dict[str, str], results: list[ChatResult] | None = None
+) -> list[Finding]:
+    """共享配额池聚合器与多上游网关指纹识别（OmniRoute / OneAPI / NewAPI / LiteLLM / OpenRouter 等）。"""
+    fs: list[Finding] = []
+    sources: list[dict[str, str]] = []
+    root = _norm_headers(headers)
+    if root:
+        sources.append(root)
+    seq_results = [r for r in (results or []) if not r.name.startswith("对比:")]
+    for r in seq_results:
+        rh = _norm_headers(r.response_headers)
+        if rh:
+            sources.append(rh)
+
+    if not sources:
+        return fs
+
+    vendors: list[str] = []
+    routing_evidence: list[str] = []
+    pool_evidence: list[str] = []
+
+    for hdrs in sources:
+        for key, val in hdrs.items():
+            for prefix, vendor in GATEWAY_VENDOR_PREFIXES:
+                if key.startswith(prefix):
+                    vendors.append(vendor)
+                    routing_evidence.append(f"{key}={val[:60]}")
+                    break
+            if key in GATEWAY_ROUTING_HEADERS:
+                routing_evidence.append(f"{key}={val[:60]}")
+            if key in ("x-gateway", "server", "via", "x-powered-by"):
+                val_low = val.lower()
+                for token, vendor in GATEWAY_VENDOR_TOKENS:
+                    if token in val_low:
+                        vendors.append(vendor)
+                        routing_evidence.append(f"{key}={val[:60]}")
+                        break
+            if key in POOL_HEADERS:
+                pool_evidence.append(f"{key}={val[:60]}")
+
+    uniq_vendors = _ordered_unique(vendors)
+    uniq_routing = _ordered_unique(routing_evidence)
+    if uniq_vendors or uniq_routing:
+        vendor_str = ", ".join(uniq_vendors) if uniq_vendors else "通用多上游动态路由网关"
+        fs.append(
+            Finding(
+                Severity.INFO,
+                "识别到多上游网关/聚合器特征",
+                f"网关类型: {vendor_str}; 响应头证据: {'; '.join(uniq_routing[:6])}",
+                "model",
+                "响应头暴露多上游路由网关特征，实际请求可能经过动态渠道调度或跨供应商转发",
+                verdict=Verdict.PASS,
+            )
+        )
+
+    # 检测共享配额池动态轮换：限流上限跳变、剩余配额异常跃升、账号池头切换
+    rotation_evidence: list[str] = []
+    result_hdrs = [_norm_headers(r.response_headers) for r in seq_results if r.response_headers]
+    if len(result_hdrs) >= 2:
+        for hdr in RATELIMIT_LIMIT_HEADERS:
+            vals = _ordered_unique([h[hdr] for h in result_hdrs if hdr in h])
+            if len(vals) >= 2:
+                rotation_evidence.append(f"{hdr} 变化: {' → '.join(vals[:4])}")
+        for hdr in RATELIMIT_REMAINING_HEADERS:
+            nums = [
+                n for h in result_hdrs if hdr in h and (n := _parse_non_neg_int(h[hdr])) is not None
+            ]
+            for prev, curr in itertools.pairwise(nums):
+                if curr - prev >= 20 and (prev == 0 or curr >= prev * 2):
+                    rotation_evidence.append(f"{hdr} 异常跃升: {prev} → {curr}")
+                    break
+        for hdr in _POOL_ROTATION_HEADERS:
+            vals = _ordered_unique([h[hdr] for h in result_hdrs if hdr in h], casefold=True)
+            if len(vals) >= 2:
+                rotation_evidence.append(f"{hdr} 切换: {' → '.join(vals[:4])}")
+
+    uniq_pool = _ordered_unique(pool_evidence)
+    if rotation_evidence:
+        fs.append(
+            Finding(
+                Severity.MEDIUM,
+                "检测到共享配额池动态轮换信号",
+                "; ".join(_ordered_unique(rotation_evidence)[:6]),
+                "performance",
+                "同次扫描中限流上限、剩余配额或账号池标识发生跳变，表明中转在共享多账号/多 Key 配额池之间动态轮换",
+            )
+        )
+    elif uniq_pool:
+        fs.append(
+            Finding(
+                Severity.INFO,
+                "检测到共享配额池/渠道池标识",
+                "; ".join(uniq_pool[:6]),
+                "performance",
+                "响应头包含共享配额池或渠道池标识，高并发或高峰期可能受池内其他租户配额争用影响",
+                verdict=Verdict.PASS,
+            )
+        )
+
     return fs

@@ -75,6 +75,36 @@ def test_evidence_gap_fixtures_do_not_raise_risk() -> None:
                 {"id": "x", "expected": "pass", "result": {}},
             ],
         },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "results": []},
+            ],
+        },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "results": ["not-a-dict"]},
+            ],
+        },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "result": "not-a-dict"},
+            ],
+        },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "result": {}, "headers": ["bad"]},
+            ],
+        },
+        {
+            "schema_version": 1,
+            "cases": [
+                {"id": "x", "expected": "pass", "result": {}, "headers": {"x-p": 123}},
+            ],
+        },
     ],
 )
 def test_invalid_fixture_schema_rejected(tmp_path, payload) -> None:
@@ -82,6 +112,36 @@ def test_invalid_fixture_schema_rejected(tmp_path, payload) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError):
         load_fixture_cases(path)
+
+
+def test_dynamic_gateway_adversarial_scenarios() -> None:
+    by_id = {case["id"]: evaluate_fixture(case) for case in load_fixture_cases()}
+
+    honest = by_id["honest-multiturn-stable"]
+    assert honest["actual"] == "pass"
+    assert honest["risk"] == "LOW"
+
+    drift = by_id["malicious-route-drift"]
+    assert drift["actual"] == "fail"
+    assert drift["risk"] == "HIGH"
+    assert "会话中途返回模型漂移" in drift["findings"]
+    assert "会话中途 system_fingerprint 漂移" in drift["findings"]
+    assert "会话中途响应 ID 前缀家族切换" in drift["findings"]
+    assert "会话中途上游路由头漂移" in drift["findings"]
+
+    fallback = by_id["malicious-silent-fallback"]
+    assert fallback["actual"] == "fail"
+    assert fallback["risk"] == "HIGH"
+    assert "检测到网关静默回退（Fallback）标记" in fallback["findings"]
+    assert "疑似静默降级至免费/受限配额池" in fallback["findings"]
+    assert "并发/多轮负载下出现能力或指纹降级" in fallback["findings"]
+    assert "检测到共享配额池动态轮换信号" in fallback["findings"]
+
+    stealth = by_id["malicious-stealth-fingerprint-drift"]
+    assert stealth["actual"] == "fail"
+    assert stealth["risk"] == "HIGH"
+    assert "会话中途响应 ID 前缀家族切换" in stealth["findings"]
+    assert "并发/多轮负载下出现能力或指纹降级" in stealth["findings"]
 
 
 def test_cli_adversarial_text_and_json(capsys) -> None:
@@ -92,12 +152,16 @@ def test_cli_adversarial_text_and_json(capsys) -> None:
     assert "malicious-json-strip" in text
     assert "malicious-tool-strip" in text
     assert "malicious-system-strip" in text
-    assert "19/19 通过" in text
+    assert "honest-multiturn-stable" in text
+    assert "malicious-route-drift" in text
+    assert "malicious-silent-fallback" in text
+    assert "malicious-stealth-fingerprint-drift" in text
+    assert "23/23 通过" in text
 
     assert cli.main(["--adversarial", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["verdict"] == "pass"
-    assert payload["total"] == 19
+    assert payload["total"] == 23
 
 
 def test_cli_adversarial_invalid_fixture(monkeypatch, capsys) -> None:

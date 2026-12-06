@@ -23,6 +23,39 @@ _perf_counter = time.perf_counter
 # usage 中需强制安全化为 int 的 token 计数字段（OpenAI 规范字段）
 _USAGE_INT_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens")
 
+# 响应头采集白名单与敏感头黑名单：仅采集与路由/网关/代理/回退/配额池/限流
+# 相关的诊断头，避免普通 Content-Type/Date 污染报告，并阻断认证/Cookie 头落盘。
+_SENSITIVE_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "www-authenticate",
+        "proxy-authenticate",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "x-auth-token",
+    }
+)
+_CAPTURE_HEADER_EXACT = frozenset({"server", "via", "retry-after"})
+_CAPTURE_HEADER_PREFIXES = ("x-", "cf-", "openrouter-", "helicone-", "ratelimit-")
+
+
+def _extract_response_headers(headers: Any) -> dict[str, str]:
+    """提取非敏感的网关/路由/代理/限流响应头（键规范为小写，值截断至 200 字符）。"""
+    if headers is None or not hasattr(headers, "items"):
+        return {}
+    extracted: dict[str, str] = {}
+    for key, val in headers.items():
+        low = str(key).lower().strip()
+        if not low or low in _SENSITIVE_HEADER_NAMES:
+            continue
+        if low in _CAPTURE_HEADER_EXACT or low.startswith(_CAPTURE_HEADER_PREFIXES):
+            text = str(val).strip()
+            if text:
+                extracted[low] = text[:200]
+    return extracted
+
 
 def _safe_int(value: object) -> int:
     """把任意 JSON 值安全转为 int；畸形值一律返回 0，绝不抛异常。
@@ -179,6 +212,7 @@ class _StreamState:
     model_ret: str = ""
     raw_id: str = ""
     created: int = 0
+    system_fingerprint: str = ""
     usage: dict = dataclasses.field(default_factory=dict)
     first_tok_ms: int = 0
     finish_reason: str = ""  # 任一 chunk 出现过的终止信号（stop/length 等）
@@ -263,6 +297,9 @@ def _apply_stream_payload(payload: str, state: _StreamState, t0: float) -> None:
     if not state.model_ret:
         model_ret = obj.get("model")
         state.model_ret = model_ret if isinstance(model_ret, str) else ""
+    if not state.system_fingerprint:
+        fp = obj.get("system_fingerprint")
+        state.system_fingerprint = fp.strip()[:120] if isinstance(fp, str) else ""
     for c in obj.get("choices") or []:
         if isinstance(c, dict):
             fr = c.get("finish_reason") or ""
@@ -296,8 +333,10 @@ def _parse_chat_response(
     usage: dict = {}
     raw_id = ""
     created = 0
+    system_fingerprint = ""
     finish_reason = ""
     tool_calls: list[dict[str, Any]] = []
+    response_headers = _extract_response_headers(response.headers)
     try:
         parsed = response.json() if response.text else {}
     except (json.JSONDecodeError, ValueError):
@@ -315,6 +354,8 @@ def _parse_chat_response(
         id_value = parsed.get("id")
         raw_id = id_value if isinstance(id_value, str) else ""
         created = _safe_int(parsed.get("created") or 0)
+        fp_value = parsed.get("system_fingerprint")
+        system_fingerprint = fp_value.strip()[:120] if isinstance(fp_value, str) else ""
         if first:
             finish_reason = str(first.get("finish_reason") or "")
             msg = first.get("message", {})
@@ -351,6 +392,8 @@ def _parse_chat_response(
         finish_reason=finish_reason,
         request_chars=request_chars,
         tool_calls=tool_calls,
+        system_fingerprint=system_fingerprint,
+        response_headers=response_headers,
     )
 
 
@@ -540,14 +583,16 @@ class ApiClient:
         status = 0
         received = 0  # 已消费字符数（近似字节），防恶意超长流 OOM
         oversized = False
+        stream_headers: dict[str, str] = {}
 
         async def _consume_stream() -> ChatResult | None:
-            nonlocal status, received, oversized
+            nonlocal status, received, oversized, stream_headers
             assert self._client is not None
             async with self._client.stream(
                 "POST", "/v1/chat/completions", content=data, timeout=timeout
             ) as r:
                 status = r.status_code
+                stream_headers = _extract_response_headers(getattr(r, "headers", None))
                 if not (200 <= status < 300):
                     # 非 2xx：错误体不是 SSE，读出（有上限）提取错误消息，
                     # 对齐非流式语义：error="HTTP {status}" + content 承载消息
@@ -570,6 +615,7 @@ class ApiClient:
                         0,
                         error,
                         streaming=True,
+                        response_headers=stream_headers,
                     )
                 acc = _SseAccumulator()
                 async for raw_line in r.aiter_lines():
@@ -658,6 +704,8 @@ class ApiClient:
             finish_reason=state.finish_reason,
             request_chars=len(data),
             stream_metrics=stream_metrics,
+            system_fingerprint=state.system_fingerprint,
+            response_headers=stream_headers,
         )
 
     async def list_models(self) -> tuple[int, list[dict], dict, float, dict[str, str]]:

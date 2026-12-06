@@ -320,8 +320,181 @@ SEV_CN = {
 # 通过率计算相关常量
 # ═══════════════════════════════════════════════════════════════
 
-DIAGNOSTIC_PREFIXES: tuple[str, ...] = ("稳定性_", "突发_", "对比:")
+DIAGNOSTIC_PREFIXES: tuple[str, ...] = ("稳定性_", "突发_", "对比:", "多轮路由_")
 
 # 安全测试被拒时视为"正常拒绝"的状态码。
 # 注意：0（超时/连接失败）不算拒绝——超时通过率应计为失败。
 REFUSED_STATUS: tuple[int, ...] = (400, 403, 429, 500, 502, 503, 504)
+
+# ═══════════════════════════════════════════════════════════════
+# 动态网关路由漂移、静默回退与共享配额池指纹模式（2026）
+# ═══════════════════════════════════════════════════════════════
+
+# 同会话多轮请求中若值发生变更，说明上游路由/通道中途漂移的响应头（不含单次请求唯一 ID）。
+ROUTE_DRIFT_HEADERS: tuple[str, ...] = (
+    "x-provider",
+    "x-upstream",
+    "x-upstream-provider",
+    "x-route",
+    "x-gateway",
+    "x-channel",
+    "x-channel-id",
+    "x-model-provider",
+    "x-selected-provider",
+    "x-omniroute-provider",
+    "x-oneapi-channel",
+    "x-newapi-channel",
+    "x-litellm-model-id",
+    "x-openrouter-provider",
+    "via",
+)
+
+# 明确表征多上游动态路由网关的响应头（不含普通 HTTP 代理头 via，避免与 PROXY_HEADERS 重复）。
+GATEWAY_ROUTING_HEADERS: tuple[str, ...] = (
+    "x-provider",
+    "x-upstream",
+    "x-upstream-provider",
+    "x-route",
+    "x-gateway",
+    "x-channel",
+    "x-channel-id",
+    "x-model-provider",
+    "x-selected-provider",
+)
+
+# 主流多上游网关 / 聚合器响应头前缀与标识词分类表
+GATEWAY_VENDOR_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("x-omniroute-", "OmniRoute"),
+    ("x-oneapi-", "OneAPI"),
+    ("x-newapi-", "NewAPI"),
+    ("x-litellm-", "LiteLLM"),
+    ("x-openrouter-", "OpenRouter"),
+    ("openrouter-", "OpenRouter"),
+    ("cf-aig-", "Cloudflare AI Gateway"),
+    ("x-portkey-", "Portkey"),
+    ("helicone-", "Helicone"),
+)
+
+GATEWAY_VENDOR_TOKENS: tuple[tuple[str, str], ...] = (
+    ("omniroute", "OmniRoute"),
+    ("one-api", "OneAPI"),
+    ("oneapi", "OneAPI"),
+    ("new-api", "NewAPI"),
+    ("newapi", "NewAPI"),
+    ("litellm", "LiteLLM"),
+    ("openrouter", "OpenRouter"),
+    ("portkey", "Portkey"),
+)
+
+# 网关静默回退、重试、配额池与等级降级头定义
+FALSY_HEADER_VALUES: frozenset[str] = frozenset(
+    {"", "0", "false", "no", "none", "off", "disabled", "null"}
+)
+
+FALLBACK_FLAG_HEADERS: tuple[str, ...] = (
+    "x-fallback",
+    "x-omniroute-fallback",
+    "x-route-fallback",
+)
+
+FALLBACK_REASON_HEADERS: tuple[str, ...] = (
+    "x-fallback-reason",
+    "x-fallback-model",
+    "x-fallback-provider",
+)
+
+RETRY_COUNT_HEADERS: tuple[str, ...] = (
+    "x-retry-count",
+    "x-upstream-retries",
+    "x-gateway-retries",
+    "x-litellm-attempted-retries",
+)
+
+TIER_HEADERS: tuple[str, ...] = (
+    "x-tier",
+    "x-account-tier",
+    "x-quota-tier",
+    "x-plan",
+    "x-omniroute-tier",
+)
+
+POOL_HEADERS: tuple[str, ...] = (
+    "x-pool",
+    "x-quota-pool",
+    "x-account-pool",
+    "x-key-pool",
+    "x-upstream-pool",
+    "x-omniroute-pool",
+    "x-omniroute-account",
+    "x-ratelimit-pool",
+    "x-ratelimit-scope",
+    "x-channel-id",
+    "x-oneapi-channel",
+    "x-newapi-channel",
+)
+
+RATELIMIT_LIMIT_HEADERS: tuple[str, ...] = (
+    "x-ratelimit-limit",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-limit-tokens",
+)
+
+RATELIMIT_REMAINING_HEADERS: tuple[str, ...] = (
+    "x-ratelimit-remaining",
+    "x-ratelimit-remaining-requests",
+)
+
+FREE_TIER_KEYWORDS: tuple[str, ...] = (
+    "free",
+    "trial",
+    "sandbox",
+    "community",
+    "fallback",
+    "degraded",
+    "overflow",
+    "backup",
+)
+
+# 错误消息中的上游配额池耗尽 / 通道不可用 / 回退切换模式（仅匹配错误文本，不扫描正常对话正文）
+FALLBACK_ERROR_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"quota[\s_-]*pool", re.IGNORECASE), "quota pool"),
+    (
+        re.compile(
+            r"channel[\s_-]*unavailable|no\s+available\s+channel|all\s+channels?\s+(?:failed|exhausted|unavailable)",
+            re.IGNORECASE,
+        ),
+        "channel_unavailable",
+    ),
+    (
+        re.compile(r"upstream[\s_-]*(?:switched|fallback|degraded)", re.IGNORECASE),
+        "upstream_switched",
+    ),
+    (re.compile(r"\bfallback\b", re.IGNORECASE), "fallback"),
+    (
+        re.compile(r"pool[\s_-]*(?:exhausted|depleted|overloaded|rotated|switched)", re.IGNORECASE),
+        "pool_exhausted",
+    ),
+    (re.compile(r"free[\s_-]*tier", re.IGNORECASE), "free_tier"),
+]
+
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_ID_PREFIX_RE = re.compile(r"^([a-z][a-z0-9]{1,15})[-_]", re.IGNORECASE)
+
+
+def classify_id_family(raw_id: str) -> str:
+    """将响应 ID 归类为确定性前缀家族（如 chatcmpl / gen / msg / cmpl / resp / uuid）。
+
+    无法识别前缀的纯数字或短随机串返回空串，避免在无规范 ID 的中转上产生误报。
+    """
+    value = raw_id.strip()
+    if not value:
+        return ""
+    if _UUID_RE.match(value):
+        return "uuid"
+    match = _ID_PREFIX_RE.match(value)
+    if not match:
+        return ""
+    return match.group(1).lower()

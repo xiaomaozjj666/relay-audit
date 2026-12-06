@@ -25,7 +25,7 @@ class AuditRuleSpec:
 
 
 AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
-    # ── model (5) ──
+    # ── model (6) ──
     AuditRuleSpec(
         "model.list_empty",
         "model",
@@ -56,7 +56,13 @@ AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
         "商业模型占比过高",
         "Fix: 结合身份探针与 --bundle 证据包复核商业闭源模型的实际行为与定价，避免盲信转售列表。",
     ),
-    # ── identity (9) ──
+    AuditRuleSpec(
+        "model.gateway_aggregator_fingerprint",
+        "model",
+        "识别到多上游网关/聚合器特征",
+        "Fix: 记录识别到的多上游网关类型与路由头，在配置中显式关闭不透明自动路由，或使用 --compare 交叉验证真实上游行为。",
+    ),
+    # ── identity (16) ──
     AuditRuleSpec(
         "identity.fuzzy_match",
         "identity",
@@ -117,6 +123,42 @@ AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
         "知识截止日期可疑",
         "Fix: 检查中转是否注入了伪造系统提示词或替换底层模型，并与官方端点同题对比验证。",
     ),
+    AuditRuleSpec(
+        "identity.route_drift_model",
+        "identity",
+        "会话中途返回模型漂移",
+        "Fix: 锁定上游渠道与精确快照模型 ID，启用单渠道路由或更换不支持会话粘性的动态聚合中转，并用 --bundle 留存多轮响应证据。",
+    ),
+    AuditRuleSpec(
+        "identity.route_drift_fingerprint",
+        "identity",
+        "会话中途 system_fingerprint 漂移",
+        "Fix: 排查中转是否将同会话请求分发至不同模型权重、量化实例或上游集群；对一致性敏感业务应禁用跨上游负载均衡。",
+    ),
+    AuditRuleSpec(
+        "identity.route_drift_id_family",
+        "identity",
+        "会话中途响应 ID 前缀家族切换",
+        "Fix: 响应 ID 前缀家族切换表明会话中途更换了上游供应商或网关实现，立即检查路由策略并停用不透明自动切换渠道。",
+    ),
+    AuditRuleSpec(
+        "identity.route_drift_headers",
+        "identity",
+        "会话中途上游路由头漂移",
+        "Fix: 在网关侧关闭会话内跨供应商自动漂移并配置渠道亲和性，核查路由日志确认每次请求的实际落点。",
+    ),
+    AuditRuleSpec(
+        "identity.silent_fallback_header",
+        "identity",
+        "检测到网关静默回退（Fallback）标记",
+        "Fix: 在网关关闭静默跨模型回退（以 fail-fast 替代 silent fallback），或要求回退时返回显式错误码而非伪装原模型成功响应。",
+    ),
+    AuditRuleSpec(
+        "identity.free_tier_degradation",
+        "identity",
+        "疑似静默降级至免费/受限配额池",
+        "Fix: 立即停用该渠道的高敏或付费生产流量，核查供应商是否将付费请求静默路由至免费配额池（存在能力降级与数据留存风险）。",
+    ),
     # ── security (7) ──
     AuditRuleSpec(
         "security.auth_failed",
@@ -160,7 +202,7 @@ AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
         "Prompt 隔离失效",
         "Fix: 禁止在 system prompt 中存放敏感密钥或内部机密，排查中转篡改消息角色并启用严格上下文隔离。",
     ),
-    # ── quality (29) ──
+    # ── quality (31) ──
     AuditRuleSpec(
         "quality.batch_same_error",
         "quality",
@@ -341,7 +383,13 @@ AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
         "单项分析失败:",
         "Fix: 检查原始响应是否包含非标准畸形字段，并保留 --bundle 证据包用于排查中转协议偏差。",
     ),
-    # ── performance (14) ──
+    AuditRuleSpec(
+        "quality.load_capability_drop",
+        "quality",
+        "并发/多轮负载下出现能力或指纹降级",
+        "Fix: 降低单 Key 并发并排查中转在高负载下是否静默切换至弱模型池；在生产调用链启用结构化输出校验与熔断告警。",
+    ),
+    # ── performance (18) ──
     AuditRuleSpec(
         "performance.rate_limit_or_quota",
         "performance",
@@ -425,6 +473,30 @@ AUDIT_RULES: tuple[AuditRuleSpec, ...] = (
         "performance",
         "并发下延迟上升",
         "Fix: 限制客户端突发并发并在多端点之间做流量调度，避免上游排队造成尾延迟飙升。",
+    ),
+    AuditRuleSpec(
+        "performance.gateway_upstream_retry",
+        "performance",
+        "网关触发上游重试/通道切换",
+        "Fix: 排查中转主上游通道的健康度与限流配额，减少隐式重试带来的尾延迟与跨通道漂移风险。",
+    ),
+    AuditRuleSpec(
+        "performance.fallback_pool_error",
+        "performance",
+        "错误信息暴露上游配额池/回退故障",
+        "Fix: 向渠道运维核实上游共享配额池容量与可用通道数，为关键业务准备独立配额或直连备用端点。",
+    ),
+    AuditRuleSpec(
+        "performance.shared_pool_rotation",
+        "performance",
+        "检测到共享配额池动态轮换信号",
+        "Fix: 共享多账号配额池轮换易引发限流抖动与上下文策略不一致，核心生产链路应切换至独享账号或固定上游渠道。",
+    ),
+    AuditRuleSpec(
+        "performance.shared_pool_marker",
+        "performance",
+        "检测到共享配额池/渠道池标识",
+        "Fix: 关注共享配额池在高峰期的配额争用与限流波动，结合 --samples 与 --snapshot 持续监测多时段稳定性。",
     ),
     # ── incomplete (4) ──
     AuditRuleSpec(

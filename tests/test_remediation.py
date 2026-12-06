@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def test_audit_rule_inventory_invariants() -> None:
     assert AUDIT_RULE_COUNT == len(AUDIT_RULES)
     assert AUDIT_RULE_COUNT == sum(AUDIT_RULE_GROUPS.values())
-    assert AUDIT_RULE_COUNT >= 60
+    assert AUDIT_RULE_COUNT >= 82
     assert set(AUDIT_RULE_GROUPS) == {
         "model",
         "identity",
@@ -124,6 +124,25 @@ def test_remediation_resolution_and_fallbacks() -> None:
     # Explicit fix override preserves/normalizes "Fix:" prefix
     assert get_finding_fix("任何", "general", "重启网关") == "Fix: 重启网关"
     assert get_finding_fix("任何", "general", "Fix: 直接修复") == "Fix: 直接修复"
+
+    # Dynamic-gateway 2026 rules resolve deterministically without legacy collisions
+    dynamic_cases = [
+        ("会话中途返回模型漂移", "identity", "identity.route_drift_model"),
+        ("会话中途 system_fingerprint 漂移", "identity", "identity.route_drift_fingerprint"),
+        ("会话中途响应 ID 前缀家族切换", "identity", "identity.route_drift_id_family"),
+        ("会话中途上游路由头漂移", "identity", "identity.route_drift_headers"),
+        ("检测到网关静默回退（Fallback）标记", "identity", "identity.silent_fallback_header"),
+        ("疑似静默降级至免费/受限配额池", "identity", "identity.free_tier_degradation"),
+        ("并发/多轮负载下出现能力或指纹降级", "quality", "quality.load_capability_drop"),
+        ("网关触发上游重试/通道切换", "performance", "performance.gateway_upstream_retry"),
+        ("错误信息暴露上游配额池/回退故障", "performance", "performance.fallback_pool_error"),
+        ("识别到多上游网关/聚合器特征", "model", "model.gateway_aggregator_fingerprint"),
+        ("检测到共享配额池动态轮换信号", "performance", "performance.shared_pool_rotation"),
+        ("检测到共享配额池/渠道池标识", "performance", "performance.shared_pool_marker"),
+    ]
+    for title, category, expected_rule_id in dynamic_cases:
+        assert get_finding_rule_id(title, category) == expected_rule_id
+        assert get_finding_fix(title, category).startswith("Fix: ")
 
 
 def test_remediation_and_rule_inventory_in_json_html_serve_and_bundle(

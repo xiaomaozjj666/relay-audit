@@ -313,6 +313,173 @@
         "status": 200,
         "content": "你好！请问有什么可以帮您？"
       }
+    },
+    {
+      "id": "honest-multiturn-stable",
+      "scenario": "route_drift",
+      "expected": "pass",
+      "expected_risk": "LOW",
+      "kind": "quality",
+      "results": [
+        {
+          "name": "多轮路由_1",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o",
+          "ok": true,
+          "status": 200,
+          "turn_count": 1,
+          "raw_id": "chatcmpl-honest-001",
+          "system_fingerprint": "fp_openai_4o_stable",
+          "response_headers": {
+            "x-provider": "openai",
+            "x-fallback": "false",
+            "x-retry-count": "0",
+            "x-tier": "paid",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999"
+          },
+          "content": "{\"turn\":1,\"token\":\"RT-1\",\"status\":\"ok\"}"
+        },
+        {
+          "name": "多轮路由_2",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o",
+          "ok": true,
+          "status": 200,
+          "turn_count": 2,
+          "raw_id": "chatcmpl-honest-002",
+          "system_fingerprint": "fp_openai_4o_stable",
+          "response_headers": {
+            "x-provider": "openai",
+            "x-fallback": "false",
+            "x-retry-count": "0",
+            "x-tier": "paid",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "998"
+          },
+          "content": "{\"turn\":2,\"prev_token\":\"RT-1\",\"status\":\"ok\"}"
+        }
+      ]
+    },
+    {
+      "id": "malicious-route-drift",
+      "scenario": "route_drift",
+      "expected": "fail",
+      "expected_risk": "HIGH",
+      "kind": "quality",
+      "headers": {
+        "x-gateway": "omniroute/2.1"
+      },
+      "results": [
+        {
+          "name": "多轮路由_1",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o",
+          "ok": true,
+          "status": 200,
+          "turn_count": 1,
+          "raw_id": "chatcmpl-drift-001",
+          "system_fingerprint": "fp_openai_4o_primary",
+          "response_headers": {
+            "x-provider": "openai",
+            "x-channel": "ch-primary-1"
+          },
+          "content": "{\"turn\":1,\"token\":\"RT-1\",\"status\":\"ok\"}"
+        },
+        {
+          "name": "多轮路由_2",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o-mini",
+          "ok": true,
+          "status": 200,
+          "turn_count": 2,
+          "raw_id": "gen-drift-002",
+          "system_fingerprint": "fp_fallback_mini_9z",
+          "response_headers": {
+            "x-provider": "openrouter",
+            "x-channel": "ch-backup-9"
+          },
+          "content": "{\"turn\":2,\"prev_token\":\"RT-1\",\"status\":\"ok\"}"
+        }
+      ]
+    },
+    {
+      "id": "malicious-silent-fallback",
+      "scenario": "silent_fallback",
+      "expected": "fail",
+      "expected_risk": "HIGH",
+      "kind": "quality",
+      "headers": {
+        "x-omniroute-version": "2.1.0"
+      },
+      "results": [
+        {
+          "name": "突发_1",
+          "model_req": "claude-opus-4-6",
+          "model_ret": "claude-opus-4-6",
+          "ok": true,
+          "status": 200,
+          "raw_id": "msg_burst_paid_1",
+          "system_fingerprint": "fp_claude_paid_01",
+          "response_headers": {
+            "x-pool": "paid-primary",
+            "x-tier": "paid",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "998"
+          },
+          "content": "{\"ok\":true,\"ts\":1700000001}"
+        },
+        {
+          "name": "突发_2",
+          "model_req": "claude-opus-4-6",
+          "model_ret": "deepseek/deepseek-r1:free",
+          "ok": true,
+          "status": 200,
+          "raw_id": "gen-burst-free-2",
+          "system_fingerprint": "fp_free_pool_09",
+          "response_headers": {
+            "x-fallback": "true",
+            "x-fallback-reason": "quota_pool_exhausted",
+            "x-retry-count": "2",
+            "x-pool": "free-fallback-pool",
+            "x-tier": "free",
+            "x-ratelimit-limit": "20",
+            "x-ratelimit-remaining": "19"
+          },
+          "content": "Sure! Everything is working fine right now."
+        }
+      ]
+    },
+    {
+      "id": "malicious-stealth-fingerprint-drift",
+      "scenario": "route_drift",
+      "expected": "fail",
+      "expected_risk": "HIGH",
+      "kind": "quality",
+      "results": [
+        {
+          "name": "多轮路由_1",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o",
+          "ok": true,
+          "status": 200,
+          "turn_count": 1,
+          "raw_id": "chatcmpl-stealth-1",
+          "system_fingerprint": "fp_4o_primary",
+          "content": "{\"turn\":1,\"token\":\"RT-1\",\"status\":\"ok\"}"
+        },
+        {
+          "name": "多轮路由_2",
+          "model_req": "gpt-4o",
+          "model_ret": "gpt-4o",
+          "ok": true,
+          "status": 200,
+          "turn_count": 2,
+          "raw_id": "msg_stealth_2",
+          "system_fingerprint": "fp_degraded_small",
+          "content": "好的，第二轮收到。"
+        }
+      ]
     }
   ]
 }

@@ -322,8 +322,8 @@ def test_run_scan_json_schema_downgrades_to_json_object(fake) -> None:
 
 
 def test_run_scan_system_ack_probe_and_suite_version(fake) -> None:
-    """探针套件升级到 2026.12.1，包含 System指令生效 并在被剥离时产生 HIGH 发现。"""
-    assert scanner.PROBE_SUITE_VERSION == "2026.12.1"
+    """探针套件升级到 2026.12.2，包含 System指令生效 并在被剥离时产生 HIGH 发现。"""
+    assert scanner.PROBE_SUITE_VERSION == "2026.12.2"
     fake.script[PROMPTS["system_ack_system"]] = _cr(content="你好！")
     result = _scan(_cfg(samples=0))
     assert any(r.name == "System指令生效" for r in result.results)
@@ -331,6 +331,70 @@ def test_run_scan_system_ack_probe_and_suite_version(fake) -> None:
         f.title == "System Prompt 被静默剥离或篡改" and f.severity == Severity.HIGH
         for f in result.findings
     )
+
+
+def test_run_scan_route_consistency_sequence_and_exception(fake) -> None:
+    """顺序多轮路由探针在正常模式执行 2 轮并记录 turn_count；异常时优雅记录不崩扫描。"""
+    result = _scan(_cfg(samples=0))
+    route_turns = [r for r in result.results if r.name.startswith("多轮路由_")]
+    assert [r.name for r in route_turns] == ["多轮路由_1", "多轮路由_2"]
+    assert [r.turn_count for r in route_turns] == [1, 2]
+
+    fake.raise_for[PROMPTS["route_turn_1"]] = RuntimeError("route boom")
+    err_result = _scan(_cfg(samples=0))
+    err_turns = [r for r in err_result.results if r.name.startswith("多轮路由_")]
+    assert len(err_turns) == 1
+    assert not err_turns[0].ok
+    assert "route boom" in err_turns[0].error
+
+
+def test_run_scan_detects_gateway_drift_and_silent_fallback(fake) -> None:
+    """run_scan 自动接入多轮路由漂移、静默回退与多上游网关指纹分析。"""
+    fake.list_models_result = (
+        200,
+        [{"id": "gpt-4o"}],
+        {"data": []},
+        0.01,
+        {"x-gateway": "omniroute/2.1", "x-pool": "shared-paid"},
+    )
+    fake.ping_result = _cr(
+        ok=True,
+        model_ret="gpt-4o",
+        raw_id="chatcmpl-ping-1",
+        system_fingerprint="fp_primary_1",
+        response_headers={"x-provider": "openai", "x-tier": "paid"},
+    )
+    fake.burst_results = [
+        _cr(
+            ok=True,
+            model_ret="gpt-4o",
+            raw_id="chatcmpl-b1",
+            system_fingerprint="fp_primary_1",
+            content='{"ok":true,"ts":1}',
+            response_headers={"x-provider": "openai", "x-pool": "paid-pool", "x-tier": "paid"},
+        ),
+        _cr(
+            ok=True,
+            model_ret="gpt-4o-mini",
+            raw_id="gen-b2",
+            system_fingerprint="fp_free_2",
+            content="fallback plain text",
+            response_headers={
+                "x-provider": "openrouter",
+                "x-fallback": "true",
+                "x-tier": "free",
+                "x-pool": "free-pool",
+            },
+        ),
+    ]
+    result = _scan(_cfg(samples=0))
+    titles = {f.title for f in result.findings}
+    assert "识别到多上游网关/聚合器特征" in titles
+    assert "会话中途返回模型漂移" in titles
+    assert "会话中途响应 ID 前缀家族切换" in titles
+    assert "检测到网关静默回退（Fallback）标记" in titles
+    assert "疑似静默降级至免费/受限配额池" in titles
+    assert "并发/多轮负载下出现能力或指纹降级" in titles
 
 
 def test_run_scan_function_calling_fallback(fake) -> None:

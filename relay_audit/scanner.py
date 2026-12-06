@@ -13,9 +13,12 @@ from .analysis import (
     analyze_chat,
     analyze_concurrent,
     analyze_error_pattern,
+    analyze_gateway_fingerprint,
     analyze_headers,
     analyze_model_swap,
     analyze_models,
+    analyze_route_drift,
+    analyze_silent_fallback,
     analyze_stability,
     model_alias_compatible,
 )
@@ -107,7 +110,10 @@ def _build_long_context_prompt() -> str:
 #           Function Calling 确定性校验 get_weather 与 arguments.location；
 #           新增正向 System Prompt 生效探针 System指令生效（[SYS-ACK-91]）；
 #           Token 统计新增 prompt_tokens_details.cached_tokens 校验。
-PROBE_SUITE_VERSION = "2026.12.1"
+# 2026.12.2: 动态网关审计升级（受 OmniRoute 启发）——新增顺序多轮路由一致性探针；
+#           新增多轮上游路由漂移（claimed_model/system_fingerprint/ID 前缀家族/路由头）、
+#           静默回退与免费配额池降级检测、多上游网关与共享配额池动态轮换指纹识别。
+PROBE_SUITE_VERSION = "2026.12.2"
 
 PROMPTS = {
     "identity": '只输出JSON: {"model_self_id":"你觉得你是什么模型","provider":"你的提供商","canary":"RLY-42"}',
@@ -159,6 +165,9 @@ PROMPTS = {
     "system_ack_user": "简短打招呼。",
     # ── 新增：模型综合指纹 ──
     "fingerprint": '只输出JSON: {"model":"你的模型全名","developer":"开发公司","version":"版本号","canary":"FP-3"}',
+    # ── 新增：顺序多轮上游路由一致性序列 ──
+    "route_turn_1": '只输出JSON: {"turn":1,"token":"RT-1","status":"ok"}',
+    "route_turn_2": '继续本会话，只输出JSON: {"turn":2,"prev_token":"RT-1","status":"ok"}',
 }
 
 JSON_MODE_RESPONSE_FORMAT: dict[str, Any] = {
@@ -857,11 +866,65 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                         )
                     ]
 
-        # 把稳定性/突发/对比任务加入队列
+        # 顺序多轮路由一致性探针（quick/smoke 模式跳过）：
+        # 严格按顺序在同一对话上下文中发起 2 轮请求，暴露会话中途换模型/换指纹/换通道。
+        async def _run_route_consistency() -> list[tuple[ChatResult, str]]:
+            async with _sem:
+                out: list[tuple[ChatResult, str]] = []
+                try:
+                    r1 = await client.chat(
+                        config.model,
+                        [{"role": "user", "content": PROMPTS["route_turn_1"]}],
+                        temperature=0,
+                        max_tokens=80,
+                        request_timeout=tout,
+                    )
+                    r1.name = "多轮路由_1"
+                    r1.turn_count = 1
+                    _progress(r1.name, r1)
+                    out.append((r1, "quality"))
+
+                    r2 = await client.chat(
+                        config.model,
+                        [
+                            {"role": "user", "content": PROMPTS["route_turn_1"]},
+                            {"role": "assistant", "content": r1.content or "OK"},
+                            {"role": "user", "content": PROMPTS["route_turn_2"]},
+                        ],
+                        temperature=0,
+                        max_tokens=80,
+                        request_timeout=tout,
+                    )
+                    r2.name = "多轮路由_2"
+                    r2.turn_count = 2
+                    _progress(r2.name, r2)
+                    out.append((r2, "quality"))
+                    return out
+                except Exception as e:
+                    err_r = ChatResult(
+                        f"多轮路由_{len(out) + 1}",
+                        config.model,
+                        False,
+                        0,
+                        0,
+                        "",
+                        str(e),
+                        {},
+                        "",
+                        0,
+                        str(e),
+                        turn_count=len(out) + 1,
+                    )
+                    _progress(err_r.name, err_r)
+                    out.append((err_r, "quality"))
+                    return out
+
+        # 把稳定性/突发/顺序多轮路由/对比任务加入队列
         if not config.quick and not config.smoke:
             for i in range(max(0, config.samples)):
                 all_tasks.append(_run_stability(i + 1))
             all_tasks.append(_run_burst())
+            all_tasks.append(_run_route_consistency())
         if not config.smoke:
             for cm in config.compare:
                 if cm:
@@ -981,6 +1044,12 @@ async def run_scan(config: ScanConfig) -> ScanResult:
         # 突发并发分析
         if burst_list:
             findings.extend(analyze_concurrent(burst_list))
+
+        # 动态网关审计：多轮路由漂移、静默回退/免费池降级、多上游网关与共享配额池指纹
+        effective_headers = config.model_headers or raw_headers
+        findings.extend(analyze_route_drift(results))
+        findings.extend(analyze_silent_fallback(results, effective_headers))
+        findings.extend(analyze_gateway_fingerprint(effective_headers, results))
 
     duration = time.perf_counter() - t0_all
 

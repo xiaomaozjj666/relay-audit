@@ -165,6 +165,9 @@ def persist_result(result: Any, base_url: str) -> str:
                 "latency_ms": r.latency_ms,
                 "ttft_ms": r.ttft_ms or None,
                 "model_ret": r.model_ret or None,
+                "system_fingerprint": redact(r.system_fingerprint)
+                if r.system_fingerprint
+                else None,
                 "stream_metrics": dict(r.stream_metrics) if r.stream_metrics else None,
                 "status": r.status,
                 "content_preview": redact(r.content or "")[:200],
