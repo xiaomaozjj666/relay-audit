@@ -5,7 +5,9 @@
   <a href="https://pypi.org/project/relay-audit/"><img src="https://img.shields.io/pypi/pyversions/relay-audit" alt="Python versions" /></a>
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
-  <img src="https://img.shields.io/badge/tests-683%20passed-brightgreen" alt="683 tests passed" />
+  <img src="https://img.shields.io/badge/tests-759%20passed-brightgreen" alt="759 tests passed" />
+  <img src="https://img.shields.io/badge/rules-82%20audit%20rules-informational" alt="82 audit rules" />
+  <img src="https://img.shields.io/badge/adversarial-23%2F23%20passed-brightgreen" alt="23/23 adversarial gate passed" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -104,7 +106,7 @@ relay-audit --verify-bundle audit-bundle.json
 
 # 3) Adversarial: false-acceptance gate over the bundled malicious and honest fixtures
 relay-audit --adversarial
-# Expected final line "对抗门禁: 19/19 通过" and exit 0. False acceptance or a false alarm returns 3.
+# Expected final line "对抗门禁: 23/23 通过" and exit 0. False acceptance or a false alarm returns 3.
 ```
 
 The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass-rate denominator covers only `pass+fail`; timeouts, rate limits and truncation are counted separately as undetermined. Incomplete or evidence-insufficient findings are classified separately as `incomplete` — visible in CLI, HTML, and JSON counts, but **excluded from risk level and score**; only findings backed by confirmed anomalous evidence drive risk. `claim` records what the relay says about itself while `verified` records local probe conclusions — a matching model name is not cryptographic proof of identity. Full boundaries: [LIMITS.md](LIMITS.md); agent execution rules: [AGENTS.md](AGENTS.md).

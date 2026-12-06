@@ -6,6 +6,8 @@
   <img src="https://img.shields.io/badge/httpx-async-0F6B9E" alt="httpx" />
   <img src="https://img.shields.io/badge/rich-terminal-FFC300" alt="rich" />
   <img src="https://img.shields.io/badge/tests-759%20passed-brightgreen" alt="759 项自动化测试通过" />
+  <img src="https://img.shields.io/badge/rules-82%20audit%20rules-informational" alt="82 条审计规则" />
+  <img src="https://img.shields.io/badge/adversarial-23%2F23%20passed-brightgreen" alt="23/23 对抗门禁通过" />
   <a href="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml"><img src="https://github.com/xiaomaozjj666/relay-audit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License" />
 </p>
@@ -97,7 +99,7 @@ relay-audit --verify-bundle audit-bundle.json
 
 # 3) 对抗：内置作恶与诚实 fixture 的 false-acceptance 门禁
 relay-audit --adversarial
-# 预期末行：对抗门禁: 19/19 通过；退出码 0。false acceptance / 误报返回 3。
+# 预期末行：对抗门禁: 23/23 通过；退出码 0。false acceptance / 误报返回 3。
 ```
 
 四态判定为 `pass / fail / inconclusive / invalid_audit`。通过率分母仅含 `pass+fail`，超时、限流、截断等未判定项独立计数。未完成/证据不足发现单独归类为 `incomplete`，在 CLI、HTML 与 JSON 中保留可见计数，但**不参与风险等级与评分**；只有已取得可判定异常证据的发现才按原等级驱动风险。`claim` 记录中继自称，`verified` 记录本地探针结论；名称一致性不是密码学身份证明。完整边界见 [LIMITS.md](LIMITS.md)，agent 执行纪律见 [AGENTS.md](AGENTS.md)。
