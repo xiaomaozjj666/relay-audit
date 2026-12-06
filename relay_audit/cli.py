@@ -558,6 +558,69 @@ class AuditArgumentParser(argparse.ArgumentParser):
         self.exit(14, f"{self.prog}: error: {message}\n")
 
 
+def _build_check_html_parser() -> AuditArgumentParser:
+    """独立解析 `relay-audit check-html <path> [--json] [--strict]` 子命令。"""
+    sub = AuditArgumentParser(
+        prog="relay-audit check-html",
+        description="离线自检独立 HTML 报告的完整性、离线自包含、无障碍结构与 CJK 宽度预算。",
+    )
+    sub.add_argument("path", help="待自检的 HTML 报告文件路径")
+    sub.add_argument("--json", action="store_true", help="输出 JSON 格式自检结果")
+    sub.add_argument(
+        "--strict",
+        action="store_true",
+        help="严格模式：包含 warning 在内的任何发现均返回非零退出码",
+    )
+    return sub
+
+
+def cmd_check_html(path: str, *, json_output: bool = False, strict: bool = False) -> int:
+    """执行独立 HTML 报告离线自检，返回 0(通过) / 1(阻断) / 14(读取无效)。"""
+    from .html_self_check import (
+        HTML_SELF_CHECK_GROUPS,
+        HTML_SELF_CHECK_RULE_COUNT,
+        check_report_html,
+        should_block_report,
+    )
+
+    try:
+        raw_bytes = Path(path).read_bytes()
+    except OSError as exc:
+        print(f"  [x] HTML 报告无法读取: {exc}", file=sys.stderr)
+        return 14
+
+    html_text = raw_bytes.decode("utf-8", errors="replace")
+    findings = check_report_html(html_text)
+    blocked = should_block_report(findings, strict_errors=True, strict_all=strict)
+    error_count = sum(1 for f in findings if f.severity == "error")
+    warning_count = sum(1 for f in findings if f.severity == "warning")
+    payload = {
+        "ok": not blocked,
+        "blocked": blocked,
+        "path": str(path),
+        "strict": strict,
+        "rule_count": HTML_SELF_CHECK_RULE_COUNT,
+        "rule_groups": dict(HTML_SELF_CHECK_GROUPS),
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "findings": [f.to_dict() for f in findings],
+    }
+
+    if json_output:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        status_cn = "通过" if not blocked else "阻断"
+        print(
+            f"  HTML 自检: {status_cn} "
+            f"(规则 {HTML_SELF_CHECK_RULE_COUNT} 条 | 错误 {error_count} | 警告 {warning_count})"
+        )
+        for finding in findings:
+            level = "ERROR" if finding.severity == "error" else "WARN"
+            print(f"    - [{level}][{finding.rule_id}] {finding.message}")
+            print(f"      {finding.fix}")
+    return 1 if blocked else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = AuditArgumentParser(
         description="Relay Audit - OpenAI-compatible 中转 API 检测工具。只需提供 Key 和地址即可使用。",
@@ -575,6 +638,9 @@ def build_parser() -> argparse.ArgumentParser:
 
   # 快速模式
   relay-audit --quick --base-url https://api.example.com
+
+  # 离线自检导出的独立 HTML 报告
+  relay-audit check-html report.html --json --strict
 
   # 无参数 = 交互模式
   relay-audit
@@ -607,6 +673,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--output", help="报告输出路径")
     ap.add_argument("--bundle", help="导出可复核审计证据包（单 JSON）")
     ap.add_argument("--verify-bundle", metavar="PATH", help="复核证据包哈希链与整体清单")
+    ap.add_argument("--check-html", metavar="PATH", help="离线自检导出的独立 HTML 报告")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="配合 check-html / --check-html：将警告也视为阻断失败",
+    )
     ap.add_argument("--no-html", action="store_true", help="不生成 HTML 报告")
     ap.add_argument("--skip-safety", action="store_true", help="跳过安全测试")
     ap.add_argument("--config", help="JSON 配置文件路径")
@@ -668,7 +740,22 @@ def main(argv: list[str] | None = None) -> int:
             print("  [i] 按任意键退出", file=sys.stderr)
             return 1
 
+    if argv[0] == "check-html":
+        ch_args = _build_check_html_parser().parse_args(argv[1:])
+        return cmd_check_html(
+            ch_args.path,
+            json_output=bool(ch_args.json),
+            strict=bool(ch_args.strict),
+        )
+
     args = ap.parse_args(argv)
+
+    if args.check_html:
+        return cmd_check_html(
+            args.check_html,
+            json_output=bool(args.json),
+            strict=bool(args.strict),
+        )
 
     if args.verify_bundle:
         from .audit_bundle import verify_audit_bundle

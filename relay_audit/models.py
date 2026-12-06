@@ -15,6 +15,7 @@ from relay_audit.patterns import (
     redact,
     redact_url,
 )
+from relay_audit.remediation import get_finding_fix, get_finding_rule_id, get_rule_inventory
 
 
 class Verdict(str, Enum):
@@ -55,9 +56,20 @@ class Finding:
     reason: str = ""  # 原因说明
     model_name: str = ""  # 关联的模型名
     verdict: Verdict | str = Verdict.FAIL  # 证据性质，与严重度独立
+    fix: str = ""  # 可选显式修复指引（为空时由 remediation 模块确定性解析）
 
     def __post_init__(self) -> None:
         self.verdict = _coerce_verdict(self.verdict)
+
+    @property
+    def rule_id(self) -> str:
+        """确定性审计规则编号，便于跨版本对比与自动化处理。"""
+        return get_finding_rule_id(self.title, self.category)
+
+    @property
+    def remediation(self) -> str:
+        """面向运维与自动化系统的可执行 `Fix:` 修复建议。"""
+        return get_finding_fix(self.title, self.category, self.fix)
 
 
 @dataclasses.dataclass
@@ -325,6 +337,7 @@ class ScanResult:
         return {
             "version": self.version,
             "probe_suite": self.probe_suite,
+            "audit_rules": get_rule_inventory(),
             "base_url": redact_url(self.config.base_url),
             "model": self.config.model,
             "started_at": self.started_at,
@@ -356,6 +369,8 @@ class ScanResult:
                     "reason": redact(f.reason),
                     "model_name": f.model_name,
                     "verdict": _coerce_verdict(f.verdict).value,
+                    "rule_id": f.rule_id,
+                    "fix": redact(f.remediation),
                 }
                 for f in self.findings
             ],

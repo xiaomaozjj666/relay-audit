@@ -22,6 +22,7 @@ from relay_audit.patterns import (
     redact,
     short,
 )
+from relay_audit.remediation import AUDIT_RULE_COUNT
 
 # 旧报告保留天数（0 = 永不清理）。可用环境变量 RELAY_AUDIT_REPORT_TTL_DAYS 覆盖。
 try:
@@ -447,7 +448,7 @@ def generate_html(result: ScanResult) -> str:
     max_lat = max(ok_lats) if ok_lats else 1
 
     risk_cn = {"HIGH": "高风险", "MEDIUM": "中风险", "LOW": "低风险"}
-    risk_color = {"HIGH": "#dc2626", "MEDIUM": "#d97706", "LOW": "#059669"}
+    risk_color = {"HIGH": "#b91c1c", "MEDIUM": "#b45309", "LOW": "#047857"}
     sev_cn = {
         "critical": "严重",
         "high": "高危",
@@ -471,7 +472,7 @@ def generate_html(result: ScanResult) -> str:
 
     h_count, m_count, lo_count = _count_findings(result.findings)
     score_val, score_color = _calc_score(h_count, m_count, lo_count)
-    badge_color = risk_color.get(risk, "#6b7280")
+    badge_color = risk_color.get(risk, "#526075")
 
     rec_html, _rec_count = _generate_recommendations(result)
 
@@ -487,13 +488,19 @@ def generate_html(result: ScanResult) -> str:
         cc = esc(cat_cn.get(f.category, f.category))
         reason = f" <span class='r'>{esc(f.reason)}</span>" if f.reason else ""
         model_tag = f" <span class='model-tag'>{esc(f.model_name)}</span>" if f.model_name else ""
+        fix_body = f.remediation.removeprefix("Fix:").strip()
+        fix_html = (
+            f'<div class="finding-fix"><span class="fix-label">Fix:</span> {esc(fix_body)}</div>'
+            if fix_body
+            else ""
+        )
         return (
-            f'<tr class="sev-{sc}">'
+            f'<tr class="sev-{sc}" data-rule-id="{esc(f.rule_id)}">'
             f'<td><span class="tag tag-{sc}">{esc(sv)}</span></td>'
             f'<td><span class="cat cat-{esc(f.category)}">{cc}</span></td>'
             f'<td><div class="finding-head"><div class="finding-title">{esc(f.title)}{model_tag}</div>'
             f'<button type="button" class="copy-btn" data-copy-finding="1" aria-label="复制该条发现" title="复制发现">复制</button></div>'
-            f'<div class="finding-detail">{esc(f.detail)}{reason}</div></td>'
+            f'<div class="finding-detail">{esc(f.detail)}{reason}</div>{fix_html}</td>'
             f"</tr>\n"
         )
 
@@ -591,23 +598,24 @@ def generate_html(result: ScanResult) -> str:
   --surface-soft: #f8fafc;
   --text: #0f172a;
   --muted: #475569;
-  --subtle: #64748b;
+  --subtle: #526075;
   --border: #e2e8f0;
   --row-border: #f1f5f9;
-  --red: #dc2626;
+  --red: #b91c1c;
   --red-bg: #fef2f2;
   --red-border: #fecaca;
-  --amber: #d97706;
+  --amber: #b45309;
   --amber-bg: #fffbeb;
-  --green: #059669;
+  --green: #047857;
   --green-bg: #f0fdf4;
-  --blue: #2563eb;
+  --blue: #1d4ed8;
   --blue-bg: #eff6ff;
   --stream-bg: #dbeafe;
   --purple: #7c3aed;
   --fail-row: #fef2f2;
   --pending-row: #fffbeb;
   --focus: #4f46e5;
+  --on-focus: #ffffff;
   --radius: 8px;
 }}
 @media (prefers-color-scheme: dark) {{
@@ -628,13 +636,14 @@ def generate_html(result: ScanResult) -> str:
     --amber-bg: rgba(217,119,6,.18);
     --green: #34d399;
     --green-bg: rgba(5,150,105,.18);
-    --blue: #60a5fa;
+    --blue: #93c5fd;
     --blue-bg: rgba(37,99,235,.2);
     --stream-bg: rgba(59,130,246,.24);
     --purple: #a78bfa;
     --fail-row: rgba(220,38,38,.14);
     --pending-row: rgba(217,119,6,.14);
     --focus: #818cf8;
+    --on-focus: #0f172a;
   }}
 }}
 :root[data-theme="dark"] {{
@@ -654,13 +663,14 @@ def generate_html(result: ScanResult) -> str:
   --amber-bg: rgba(217,119,6,.18);
   --green: #34d399;
   --green-bg: rgba(5,150,105,.18);
-  --blue: #60a5fa;
+  --blue: #93c5fd;
   --blue-bg: rgba(37,99,235,.2);
   --stream-bg: rgba(59,130,246,.24);
   --purple: #a78bfa;
   --fail-row: rgba(220,38,38,.14);
   --pending-row: rgba(217,119,6,.14);
   --focus: #818cf8;
+  --on-focus: #0f172a;
 }}
 * {{ margin:0; padding:0; box-sizing:border-box }}
 html, body {{ max-width: 100%; overflow-x: hidden }}
@@ -811,7 +821,7 @@ h2 .count {{
   white-space: nowrap;
 }}
 .tool-btn:hover {{ border-color: var(--focus); color: var(--text) }}
-.tool-btn[aria-pressed="true"] {{ background: var(--focus); border-color: var(--focus); color: #fff }}
+.tool-btn[aria-pressed="true"] {{ background: var(--focus); border-color: var(--focus); color: var(--on-focus) }}
 .copy-btn {{
   flex-shrink: 0;
   border: 1px solid var(--border);
@@ -909,6 +919,8 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 .finding-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }}
 .finding-title {{ font-weight: 600; font-size: 12px; margin-bottom: 2px; min-width: 0 }}
 .finding-detail {{ font-size: 11px; color: var(--muted); overflow-wrap: anywhere }}
+.finding-fix {{ font-size: 11px; color: var(--text); margin-top: 4px; padding: 4px 7px; background: var(--surface-soft); border-left: 2px solid var(--blue); border-radius: 0 4px 4px 0; overflow-wrap: anywhere }}
+.fix-label {{ font-weight: 700; color: var(--blue); margin-right: 4px }}
 .model-tag {{
   display: inline-block;
   background: var(--blue-bg);
@@ -929,10 +941,10 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   white-space: nowrap;
 }}
 .tag-critical {{ background: #991b1b }}
-.tag-high {{ background: #dc2626 }}
-.tag-medium {{ background: #d97706 }}
-.tag-low {{ background: #2563eb }}
-.tag-info {{ background: #64748b }}
+.tag-high {{ background: #b91c1c }}
+.tag-medium {{ background: #b45309 }}
+.tag-low {{ background: #1d4ed8 }}
+.tag-info {{ background: #526075 }}
 .cat {{
   display: inline-block;
   padding: 1px 5px;
@@ -1061,7 +1073,7 @@ details[open] summary::before {{ transform: rotate(90deg) }}
 @media print {{
   :root, :root[data-theme="dark"] {{
     --bg: #ffffff; --card: #ffffff; --surface: #f1f5f9; --surface-soft: #f8fafc;
-    --text: #0f172a; --muted: #475569; --subtle: #64748b; --border: #cbd5e1;
+    --text: #0f172a; --muted: #475569; --subtle: #526075; --border: #cbd5e1;
     --row-border: #e2e8f0; --fail-row: #fef2f2; --pending-row: #fffbeb;
   }}
   body {{ background: #fff; padding: 0; max-width: none }}
@@ -1143,7 +1155,7 @@ details[open] summary::before {{ transform: rotate(90deg) }}
   <div class="filter-empty" hidden>暂无匹配的测试项</div>
 </div>
 </main>
-<div class="footer">Relay Audit v{esc(result.version)}{probe_html} · {esc(sd)}</div>
+<div class="footer">Relay Audit v{esc(result.version)}{probe_html} · 审计规则 {AUDIT_RULE_COUNT} 条 · {esc(sd)}</div>
 <div class="toast" id="reportToast" role="status" aria-live="polite"></div>
 <script type="text/javascript">
 (function () {{
@@ -1311,8 +1323,10 @@ details[open] summary::before {{ transform: rotate(90deg) }}
       var cat = tr.querySelector('.cat');
       var title = tr.querySelector('.finding-title');
       var detail = tr.querySelector('.finding-detail');
+      var fix = tr.querySelector('.finding-fix');
       var text = '[' + (tag ? tag.textContent.trim() : '') + '][' + (cat ? cat.textContent.trim() : '') + '] ' +
-        (title ? title.textContent.trim() : '') + '\\n' + (detail ? detail.textContent.trim() : '');
+        (title ? title.textContent.trim() : '') + '\\n' + (detail ? detail.textContent.trim() : '') +
+        (fix ? ('\\n' + fix.textContent.trim()) : '');
       copyText(text.trim(), '发现条目');
     }} else {{
       var wrap = btn.closest('.err-code-wrap');

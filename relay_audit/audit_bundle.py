@@ -11,6 +11,7 @@ from typing import Any
 
 from .models import ChatResult, ScanResult
 from .patterns import redact, redact_url
+from .remediation import get_rule_inventory
 
 _SCHEMA_VERSION = 1
 _GENESIS = "0" * 64
@@ -121,6 +122,7 @@ def create_audit_bundle(result: ScanResult, command: str, exit_code: int) -> dic
     bundle: dict[str, Any] = {
         "schema_version": _SCHEMA_VERSION,
         "auditor": {"name": "relay-audit", "version": result.version},
+        "audit_rules": get_rule_inventory(),
         "timestamps": {
             "started_at": result.started_at,
             "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),

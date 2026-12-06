@@ -53,6 +53,13 @@ from relay_audit.analysis import (
     mojibake_score,
 )
 from relay_audit.client import ApiClient
+from relay_audit.html_self_check import (
+    HTML_SELF_CHECK_GROUPS,
+    HTML_SELF_CHECK_RULE_COUNT,
+    HtmlSelfCheckFinding,
+    check_report_html,
+    should_block_report,
+)
 from relay_audit.models import (
     ChatResult,
     Finding,
@@ -74,6 +81,13 @@ from relay_audit.patterns import (
     redact,
     short,
 )
+from relay_audit.remediation import (
+    AUDIT_RULE_COUNT,
+    AUDIT_RULE_GROUPS,
+    get_finding_fix,
+    get_finding_rule_id,
+    get_rule_inventory,
+)
 from relay_audit.reporter import (
     compute_pass_rate,
     generate_html,
@@ -91,11 +105,17 @@ from relay_audit.scanner import (
 )
 
 __all__ = [
+    # remediation & rule inventory
+    "AUDIT_RULE_COUNT",
+    "AUDIT_RULE_GROUPS",
     # patterns
     "CAT_CN",
     "DANGER_PATTERNS",
     # scanner
     "FUNCTION_CALLING_TOOLS",
+    # html self-check
+    "HTML_SELF_CHECK_GROUPS",
+    "HTML_SELF_CHECK_RULE_COUNT",
     "KNOWN_FAMILIES",
     "PROMPTS",
     "PROVIDER_HINTS",
@@ -109,6 +129,7 @@ __all__ = [
     # models
     "ChatResult",
     "Finding",
+    "HtmlSelfCheckFinding",
     "ModelInfo",
     "ModelsAuthError",
     "ScanConfig",
@@ -125,11 +146,15 @@ __all__ = [
     "analyze_models",
     "analyze_stability",
     "analyze_usage",
+    "check_report_html",
     # reporter
     "compute_pass_rate",
     "encoding_consistency",
     "fetch_models",
     "generate_html",
+    "get_finding_fix",
+    "get_finding_rule_id",
+    "get_rule_inventory",
     "mojibake_score",
     "print_json",
     "print_terminal",
@@ -137,4 +162,5 @@ __all__ = [
     "run_scan",
     "save_report",
     "short",
+    "should_block_report",
 ]
