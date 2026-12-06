@@ -346,9 +346,13 @@ class _ReportHtmlInspector(HTMLParser):
 
     def finalize(self) -> None:
         """Flush any unclosed <style>, <svg>, or captured text frames after EOF."""
-        if self._in_style and self._style_chunks:
-            self._record_remote_css("".join(self._style_chunks), "<style>")
+        if self._in_style:
+            # Python <= 3.12.10 leaves unclosed CDATA in self.rawdata on close().
+            pending_css = "".join(self._style_chunks) + self.rawdata
+            if pending_css:
+                self._record_remote_css(pending_css, "<style>")
             self._in_style = False
+            self._style_chunks = []
         while self._svg_stack:
             state = self._svg_stack.pop()
             if not state.decorative and not state.has_label:
