@@ -26,7 +26,7 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           # 开发依赖以 pyproject.toml 的 [project.optional-dependencies].dev 为唯一来源
           pip install -e ".[dev]"
       - name: Ruff check
@@ -35,6 +35,19 @@ jobs:
         run: ruff format --check .
       - name: Mypy
         run: mypy relay_audit
+      - name: Security audit (pip-audit)
+        # 审计当前环境与哈希锁定的 requirements-dev.lock（均需零已知漏洞）；
+        # --skip-editable 跳过本地可编辑包 relay-audit，重试避免 PyPI 偶发超时。
+        run: |
+          python -m pip install pip-audit
+          for attempt in 1 2 3; do
+            pip-audit --skip-editable --timeout 60 \
+              && pip-audit -r requirements-dev.lock --no-deps --disable-pip --timeout 60 \
+              && exit 0
+            echo "pip-audit 第 ${attempt} 次失败（网络超时或存在漏洞），稍后重试…" >&2
+            sleep $((attempt * 10))
+          done
+          exit 1
 
   test:
     strategy:
@@ -58,7 +71,7 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           # 开发依赖以 pyproject.toml 的 [project.optional-dependencies].dev 为唯一来源
           pip install -e ".[dev]"
       - name: Run tests

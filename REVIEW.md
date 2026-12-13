@@ -27,6 +27,7 @@
 ## 可以跳过
 
 - `relay_audit.egg-info/`、`.venv/`、`__pycache__/`、`.pytest_cache/`、`reports/` 均为本地生成物，已被 `.gitignore` 排除，不会出现在 diff 中
+- `requirements-dev.lock` 为 `uv pip compile pyproject.toml --extra dev --generate-hashes --universal --output-file requirements-dev.lock` 生成的哈希锁文件，供离线可复现安装与 CI `pip-audit` 审计使用；仅在依赖变更时核对
 - `docs/screenshots/report-sample.png` 为文档截图，仅在人眼可辨的界面变化时查看
 
 其余源码、测试与文档仍需看全量 diff。
@@ -40,6 +41,8 @@ ruff check .
 ruff format --check .
 mypy relay_audit
 pytest --cov=relay_audit --cov-report=term --cov-fail-under=95
+pip-audit --skip-editable
+pip-audit -r requirements-dev.lock --no-deps --disable-pip
 ```
 
 ## 评审规则

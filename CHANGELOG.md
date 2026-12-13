@@ -20,7 +20,7 @@
   流式指标与 `finish_reason` 等判定输入；每条证据带前向哈希链，整包另有 manifest
   哈希，离线复核同时检查单项/汇总四态语义和路由确定失败发现。旧对象没有原始
   报文哈希时标记 `legacy_derived`，不冒充原始哈希。
-- **对抗门禁（`--adversarial`）**：内置 11 个诚实、作恶与证据不足 fixture，
+- **对抗门禁（`--adversarial`）**：内置 26 个诚实、作恶与证据不足 fixture，
   走真实的 `ChatResult` + `analyze_chat` 路径；false acceptance、误报或期望
   不一致时退出码 3，并已接入 CI 独立步骤。
 - **`claim` 与 `verified` 分离**：`/v1/models` 和响应中的模型名、ID、用量
@@ -46,6 +46,11 @@
 
 ### 修复
 
+- **verdict 单一真源、递归脱敏与证据包 schema v2**：`finish_reason=length`
+  统一判 `inconclusive`；高危分支回写单项 `verdict`，风险过滤与退出码契约对齐；
+  远端返回字段递归脱敏；`benchmark` 纳入 `verdict`；对抗门禁扩至 26/26 并覆盖
+  真实扫描与三端报告；Windows 密钥保存改为 fail-closed；证据包升级 schema v2、
+  补全判定输入并支持离线语义复核；发布流程强制全部门禁并钉 Action SHA。
 - **证据不足不再抬高整体风险等级**：超时、限流、5xx、截断或调用无效的单项发现
   改为 `category=incomplete` 的 `info` 条目，单独计数为 `summary.incomplete`，
   在 CLI、HTML、JSON 中保持可见，但不参与风险等级与评分；真实可疑/确定发现
