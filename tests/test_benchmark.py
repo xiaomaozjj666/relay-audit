@@ -127,6 +127,30 @@ def test_snapshot_infers_risk_and_merges_duplicate_tests() -> None:
     assert observations[0]["status"] == 200
 
 
+def test_snapshot_risk_fallback_ignores_non_fail_findings() -> None:
+    payload = {
+        "tests": [_test("基础对话", True)],
+        "findings": [
+            {"severity": "critical", "category": "quality", "verdict": "inconclusive"},
+            {"severity": "high", "category": "security", "verdict": "invalid_audit"},
+            {"severity": "high", "category": "incomplete", "verdict": "fail"},
+            {"severity": "high", "category": "identity", "verdict": "pass"},
+            {"severity": "medium", "category": "quality", "verdict": "fail"},
+        ],
+    }
+    snap = _snapshot(payload)
+    assert snap["risk_level"] == "MEDIUM"
+    assert snap["summary"]["high"] == 0
+    assert snap["summary"]["medium"] == 1
+    assert [item["verdict"] for item in snap["findings"]] == [
+        "inconclusive",
+        "invalid_audit",
+        "fail",
+        "pass",
+        "fail",
+    ]
+
+
 @pytest.mark.parametrize(
     "payload,message",
     [
@@ -135,6 +159,7 @@ def test_snapshot_infers_risk_and_merges_duplicate_tests() -> None:
         ({"results": "nope"}, "非空"),
         ({"tests": [{"ok": True}]}, "缺少 name"),
         ({"tests": [{"name": "x", "ok": "yes"}]}, "布尔"),
+        ({"tests": [{"name": "x", "ok": True, "verdict": "unknown"}]}, "verdict"),
         ({"tests": ["x"]}, "不是 JSON 对象"),
     ],
 )
@@ -278,6 +303,35 @@ def test_compare_regressed() -> None:
     assert result["verdict"] == "regressed"
     assert len(result["transitions"]["regressed"]) == 6
     assert any("由通过转为失败" in note for note in result["notes"])
+
+
+def test_verdict_drives_regression_and_mcnemar_when_ok_is_unchanged() -> None:
+    baseline = [_test(f"t{i}", True) for i in range(6)]
+    polluted = [_test(f"t{i}", True) for i in range(6)]
+    for item in polluted:
+        item["verdict"] = "fail"
+
+    candidate_snapshot = _snapshot(_scan(polluted))
+    assert candidate_snapshot["summary"]["passed"] == 0
+    assert all(item["ok"] for item in candidate_snapshot["observations"])
+    result = benchmark.compare_snapshots(_snapshot(_scan(baseline)), candidate_snapshot)
+    assert result["verdict"] == "regressed"
+    assert len(result["transitions"]["regressed"]) == 6
+    assert result["mcnemar_p"] == pytest.approx(0.03125)
+
+
+def test_inconclusive_transition_is_not_counted_as_mcnemar_failure() -> None:
+    baseline = [_test("a", True)]
+    candidate = [_test("a", True)]
+    candidate[0]["verdict"] = "inconclusive"
+    result = benchmark.compare_snapshots(_snapshot(_scan(baseline)), _snapshot(_scan(candidate)))
+
+    assert result["verdict"] == "changed"
+    assert result["mcnemar_p"] == 1.0
+    assert result["transitions"]["regressed"] == []
+    assert result["transitions"]["reclassified"] == [
+        {"name": "a", "baseline": "pass", "candidate": "inconclusive"}
+    ]
 
 
 def test_compare_changed_but_not_significant() -> None:
@@ -445,8 +499,11 @@ def test_trends_ignore_non_significant_noise() -> None:
         _trend_snapshot("2026-10-03T00:00:00Z"),
     ]
     snapshots[1]["observations"][0]["ok"] = False
+    snapshots[1]["observations"][0]["verdict"] = "fail"
     snapshots[2]["observations"][0]["ok"] = False
+    snapshots[2]["observations"][0]["verdict"] = "fail"
     snapshots[2]["observations"][1]["ok"] = False
+    snapshots[2]["observations"][1]["verdict"] = "fail"
     group = benchmark.analyze_history(snapshots)["groups"][0]
     assert group["status"] == "changed"
     assert group["alert"] is False

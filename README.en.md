@@ -122,7 +122,7 @@ The four-state verdict is `pass / fail / inconclusive / invalid_audit`. The pass
 | `--quick` | Fast mode — skips advanced and some safety probes |
 | `--smoke` | Minimal route: preflight + basic chat + instruction following only |
 | `--bundle PATH` | Write a verifiable audit evidence bundle |
-| `--verify-bundle PATH` | Verify a bundle offline (no network); exit 0/1/14 |
+| `--verify-bundle PATH` | Verify bundle hashes, verdict semantics and integrity offline (no network); exit 0/1/14 |
 | `--adversarial` | Run the bundled false-acceptance fixtures without network access |
 | `--stream` | Include SSE streaming + TTFT probes |
 | `--json` | Print JSON instead of the terminal report |

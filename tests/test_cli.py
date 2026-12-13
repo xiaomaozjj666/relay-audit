@@ -81,7 +81,7 @@ def test_save_key_win32(monkeypatch, tmp_path) -> None:
 
 
 def test_save_key_win32_icacls_nonzero_exit(monkeypatch, tmp_path, capsys) -> None:
-    """L1：icacls 退出码非 0（权限收紧失败）→ 显式告警，不再静默降级。"""
+    """icacls 非零退出必须 fail-closed：不得留下明文或报告保存成功。"""
     kf = str(tmp_path / "key")
     monkeypatch.setattr(cli, "_key_path", lambda: kf)
     monkeypatch.setattr(cli.sys, "platform", "win32")
@@ -90,14 +90,17 @@ def test_save_key_win32_icacls_nonzero_exit(monkeypatch, tmp_path, capsys) -> No
         returncode = 1
 
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(cli.os, "getlogin", lambda: "tester")
-    cli._save_key_to_file("sk-win")
-    assert Path(kf).read_text(encoding="utf-8") == "sk-win"
-    assert "无法设置密钥文件权限" in capsys.readouterr().err
+    with pytest.raises(OSError, match="已拒绝保存"):
+        cli._save_key_to_file("sk-win")
+    assert not Path(kf).exists()
+    assert not Path(kf + ".tmp").exists()
+    assert "已保存" not in capsys.readouterr().out
 
 
-def test_save_key_win32_icacls_fails(monkeypatch, tmp_path, capsys) -> None:
+def test_save_key_win32_icacls_fails(monkeypatch, tmp_path) -> None:
+    """icacls 无法执行时不得用新明文覆盖已有的有效密钥。"""
     kf = str(tmp_path / "key")
+    Path(kf).write_text("existing-key", encoding="utf-8")
     monkeypatch.setattr(cli, "_key_path", lambda: kf)
     monkeypatch.setattr(cli.sys, "platform", "win32")
 
@@ -105,10 +108,53 @@ def test_save_key_win32_icacls_fails(monkeypatch, tmp_path, capsys) -> None:
         raise OSError("no icacls")
 
     monkeypatch.setattr(cli.subprocess, "run", boom)
-    monkeypatch.setattr(cli.os, "getlogin", lambda: "tester")
-    cli._save_key_to_file("sk-win")
-    assert Path(kf).read_text(encoding="utf-8") == "sk-win"
-    assert "无法设置密钥文件权限" in capsys.readouterr().err
+    with pytest.raises(OSError, match="已拒绝保存"):
+        cli._save_key_to_file("sk-win")
+    assert Path(kf).read_text(encoding="utf-8") == "existing-key"
+    assert not Path(kf + ".tmp").exists()
+
+
+def test_save_key_win32_cleanup_failure_still_has_no_plaintext(monkeypatch, tmp_path) -> None:
+    """即使空临时文件清理失败，也只能留下空文件，不能留下 Key。"""
+    kf = str(tmp_path / "key")
+    monkeypatch.setattr(cli, "_key_path", lambda: kf)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("no icacls")),
+    )
+    monkeypatch.setattr(
+        cli.os,
+        "remove",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("locked")),
+    )
+    with pytest.raises(OSError, match="已拒绝保存"):
+        cli._save_key_to_file("sk-win")
+    assert not Path(kf).exists()
+    assert Path(kf + ".tmp").read_text(encoding="utf-8") == ""
+
+
+def test_save_key_cli_permission_failure_is_invalid_audit(monkeypatch, tmp_path, capsys) -> None:
+    """--save-key 权限失败映射为 invalid_audit，不向用户抛 traceback。"""
+    monkeypatch.setattr(cli, "_key_path", lambda: str(tmp_path / "key"))
+
+    def deny(key):
+        raise OSError("无法设置密钥文件权限，已拒绝保存 API Key")
+
+    monkeypatch.setattr(cli, "_save_key_to_file", deny)
+    code = cli.main(
+        [
+            "--base-url",
+            "https://api.example.com",
+            "--key",
+            "sk-test",
+            "--save-key",
+            "--models",
+        ]
+    )
+    assert code == 14
+    assert "已拒绝保存" in capsys.readouterr().err
 
 
 def test_key_path_default(monkeypatch) -> None:

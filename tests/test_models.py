@@ -1,5 +1,7 @@
 """Tests for relay_audit.models."""
 
+import json
+
 from relay_audit._version import __version__
 from relay_audit.models import (
     ChatResult,
@@ -117,6 +119,23 @@ def test_incomplete_findings_do_not_raise_risk() -> None:
     assert mixed.incomplete_count == 1
     assert mixed.med_count == 1
     assert mixed.risk_level == "MEDIUM"
+
+
+def test_only_fail_findings_raise_risk() -> None:
+    cfg = ScanConfig(base_url="https://x")
+    findings = [
+        Finding(Severity.HIGH, "截断", "d", "quality", verdict=Verdict.INCONCLUSIVE),
+        Finding(Severity.CRITICAL, "无效", "d", "security", verdict=Verdict.INVALID_AUDIT),
+        Finding(Severity.MEDIUM, "观察", "d", "identity", verdict=Verdict.PASS),
+        Finding(Severity.LOW, "指标", "d", "performance", verdict=Verdict.PASS),
+    ]
+    result = ScanResult(cfg, findings, [], [], "", 1.0)
+    assert result.high_count == result.med_count == result.low_count == 0
+    assert result.risk_level == "LOW"
+
+    findings.append(Finding(Severity.HIGH, "确定异常", "d", verdict=Verdict.FAIL))
+    assert result.high_count == 1
+    assert result.risk_level == "HIGH"
 
 
 def test_scan_result_version_default() -> None:
@@ -238,11 +257,19 @@ def test_scan_result_verdict_priority_and_exit_codes() -> None:
     assert pending.verdict is Verdict.INCONCLUSIVE
     assert pending.exit_code == 5
 
-    # 只有高危及以上的确定失败发现才盖过通过结果；中危发现单独存在不改总判定。
+    # 任意严重度的确定失败发现都必须驱动总判定与退出码；观察项除外。
     high = Finding(Severity.HIGH, "高危", "d")
     assert ScanResult(cfg, [high], [passing], [], "", 1.0).verdict is Verdict.FAIL
     medium = Finding(Severity.MEDIUM, "中危", "d")
-    assert ScanResult(cfg, [medium], [passing], [], "", 1.0).verdict is Verdict.PASS
+    medium_scan = ScanResult(cfg, [medium], [passing], [], "", 1.0)
+    assert medium_scan.verdict is Verdict.FAIL
+    assert medium_scan.exit_code == 1
+    low = Finding(Severity.LOW, "低危", "d")
+    low_scan = ScanResult(cfg, [low], [passing], [], "", 1.0)
+    assert low_scan.verdict is Verdict.FAIL
+    assert low_scan.exit_code == 1
+    observation = Finding(Severity.MEDIUM, "观察", "d", verdict=Verdict.PASS)
+    assert ScanResult(cfg, [observation], [passing], [], "", 1.0).verdict is Verdict.PASS
 
 
 def test_tokens_per_second_poisoned_fields() -> None:
@@ -354,3 +381,28 @@ def test_scan_result_to_dict_includes_stream_metrics() -> None:
     data = ScanResult(cfg, [], [r_stream, r_plain], [], "", 1.0).to_dict()
     assert data["tests"][0]["stream_metrics"] == sm
     assert data["tests"][1]["stream_metrics"] is None
+
+
+def test_remote_claim_fields_are_recursively_redacted() -> None:
+    secret = "sk-remote12345678901234567890"
+    reflected = _result(
+        model_ret=f"gpt-4o:{secret}",
+        raw_id=secret,
+        response_headers={f"x-{secret}": secret},
+        usage={
+            "total_tokens": 10,
+            "nested": [
+                {"echo": secret},
+                {f"metadata-{secret}": f"Bearer {secret}"},
+            ],
+        },
+    )
+    data = ScanResult(ScanConfig(base_url="https://x"), [], [reflected], [], "", 0.0).to_dict()
+    test = data["tests"][0]
+
+    assert secret not in json.dumps(data)
+    assert test["model_ret"] == "gpt-4o:[REDACTED]"
+    assert test["claim"]["model"] == "gpt-4o:[REDACTED]"
+    assert test["claim"]["id"] == "[REDACTED]"
+    assert test["claim"]["usage"]["nested"][0]["echo"] == "[REDACTED]"
+    assert test["verified"]["verdict"] == "pass"

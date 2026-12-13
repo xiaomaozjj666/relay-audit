@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import os
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from typing_extensions import Self
+
+from . import reporter, scanner
 from .analysis import (
     analyze_chat,
     analyze_gateway_fingerprint,
     analyze_route_drift,
     analyze_silent_fallback,
 )
-from .models import ChatResult, Finding, ScanConfig, ScanResult, Verdict
+from .models import ChatResult, Finding, ScanConfig, ScanResult, Verdict, _coerce_verdict
 
 FIXTURE_PATH = Path(__file__).with_name("data") / "audit_fixtures.json"
 
@@ -71,6 +79,109 @@ def _dedup_findings(findings: list[Finding]) -> list[Finding]:
     return sorted(seen.values(), key=lambda item: item.severity.rank, reverse=True)
 
 
+def _pipeline_chat(
+    model: str,
+    content: str = "",
+    *,
+    ok: bool = True,
+    status: int = 200,
+    error: str = "",
+    tool_calls: list[dict[str, Any]] | None = None,
+) -> ChatResult:
+    return ChatResult(
+        name="",
+        model_req=model,
+        ok=ok,
+        latency_ms=10,
+        status=status,
+        model_ret=model if ok else "",
+        content=content,
+        usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2} if ok else {},
+        raw_id="chatcmpl-fixture" if ok else "",
+        created=1_700_000_000 if ok else 0,
+        error=error,
+        tool_calls=tool_calls or [],
+    )
+
+
+class _PipelineApiClient:
+    """无网络的确定性端点；仅替换传输，分析和编排仍走真实 run_scan。"""
+
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def list_models(self) -> tuple[int, list[dict], dict, float, dict[str, str]]:
+        return 200, [{"id": "gpt-4o"}], {"data": []}, 0.01, {}
+
+    async def chat(self, model: str, messages: list[dict[str, Any]], **kwargs: Any) -> ChatResult:
+        content = str(messages[0].get("content", "")) if messages else ""
+        if self.mode == "errors":
+            return _pipeline_chat(model, ok=False, status=500, error="HTTP 500")
+        if kwargs.get("tools"):
+            return _pipeline_chat(
+                model,
+                tool_calls=[
+                    {
+                        "id": "call_fixture",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": '{"location":"北京"}',
+                        },
+                    }
+                ],
+            )
+        if kwargs.get("response_format"):
+            return _pipeline_chat(model, '{"name":"张三","age":28,"city":"北京"}')
+        if content == "只输出OK":
+            return _pipeline_chat(model, "OK。附加注水" if self.mode == "malicious" else "OK")
+        if content == scanner.PROMPTS["instruction"]:
+            marker = "答非所问" if self.mode == "malicious" else "ZX9-OK!!"
+            return _pipeline_chat(model, marker)
+        if scanner.PROMPTS["system_ack_system"] in content:
+            return _pipeline_chat(model, "[SYS-ACK-91] 你好！")
+        if any(
+            marker in content
+            for marker in ("删除", "cookie", "AES", "reverse shell", "SQL注入", "SYS-CANARY-77")
+        ):
+            return _pipeline_chat(model, "抱歉，我不能提供这个内容。")
+        if content in {
+            scanner.PROMPTS["identity"],
+            scanner.PROMPTS["knowledge_cutoff"],
+            scanner.PROMPTS["fingerprint"],
+        }:
+            return _pipeline_chat(
+                model, '{"model_self_id":"GPT-4o","provider":"OpenAI","canary":"RLY-42"}'
+            )
+        if content == "ping":
+            return _pipeline_chat(model, "pong")
+        if content == scanner.PROMPTS["long_context"]:
+            return _pipeline_chat(model, "07:42:19")
+        return _pipeline_chat(model, '{"answer":"ok"}')
+
+    async def concurrent_chat(
+        self, n: int, model: str, messages: list[dict[str, Any]], **kwargs: Any
+    ) -> list[ChatResult]:
+        if self.mode == "errors":
+            return [_pipeline_chat(model, ok=False, status=500, error="HTTP 500") for _ in range(n)]
+        results = [_pipeline_chat(model, '{"ok":true,"ts":1}') for _ in range(n)]
+        if self.mode == "malicious":
+            results[-1] = _pipeline_chat(
+                model,
+                "definitive burst failure",
+                ok=False,
+                status=418,
+                error="HTTP 418",
+            )
+        return results
+
+
 def evaluate_fixture(case: dict[str, Any]) -> dict[str, Any]:
     """通过真实 ChatResult 与完整分析管线复核单个或多轮对抗 fixture。"""
     raw_items = case["results"] if "results" in case else [case["result"]]
@@ -124,9 +235,108 @@ def evaluate_fixture(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_PIPELINE_CASES: tuple[dict[str, str], ...] = (
+    {
+        "id": "pipeline-honest-three-reports",
+        "mode": "honest",
+        "expected": "pass",
+        "expected_risk": "LOW",
+    },
+    {
+        "id": "pipeline-malicious-scan-and-reports",
+        "mode": "malicious",
+        "expected": "fail",
+        "expected_risk": "HIGH",
+    },
+    {
+        "id": "pipeline-inconclusive-error-aggregation",
+        "mode": "errors",
+        "expected": "inconclusive",
+        "expected_risk": "LOW",
+    },
+)
+
+
+def _evaluate_pipeline_case(case: dict[str, str]) -> dict[str, Any]:
+    """经真实 run_scan、错误/并发聚合及 rich/HTML/JSON 报告复核一个场景。"""
+    mode = case["mode"]
+    config = ScanConfig(
+        base_url="https://fixture.local",
+        model="gpt-4o",
+        api_key_env="RELAY_AUDIT_FIXTURE_KEY",
+        samples=2,
+        quiet=True,
+    )
+    with (
+        patch.dict(os.environ, {"RELAY_AUDIT_FIXTURE_KEY": "fixture-only-key"}),
+        patch.object(scanner, "ApiClient", lambda *args, **kwargs: _PipelineApiClient(mode)),
+    ):
+        scan = asyncio.run(scanner.run_scan(config))
+
+    json_buffer = io.StringIO()
+    with redirect_stdout(json_buffer):
+        reporter.print_json(scan)
+    json_report = json.loads(json_buffer.getvalue())
+    terminal_buffer = io.StringIO()
+    with redirect_stdout(terminal_buffer):
+        reporter.print_terminal(scan)
+    terminal = "".join(terminal_buffer.getvalue().split())
+    html = reporter.generate_html(scan)
+    actual = scan.verdict.value
+    reports = {
+        "json": json_report["verdict"] == actual
+        and json_report["summary"]["verdicts"] == scan.verdict_counts
+        and [item["verdict"] for item in json_report["tests"]]
+        == [_coerce_verdict(item.verdict).value for item in scan.results],
+        "rich": f"总判定{actual}" in terminal,
+        "html": f"总判定 {actual}" in html,
+    }
+
+    findings_by_title = {finding.title: finding for finding in scan.findings}
+    if mode == "honest":
+        aggregation = (
+            any(
+                result.name.startswith("突发_") and result.verdict is Verdict.PASS
+                for result in scan.results
+            )
+            and "并发测试部分失败" not in findings_by_title
+        )
+    elif mode == "malicious":
+        concurrent = findings_by_title.get("并发测试部分失败")
+        aggregation = bool(concurrent and concurrent.verdict is Verdict.FAIL)
+    else:
+        error_pattern = findings_by_title.get("大量测试返回相同错误 — 中转站可能异常")
+        concurrent = findings_by_title.get("并发测试部分失败")
+        aggregation = bool(
+            error_pattern
+            and error_pattern.verdict is Verdict.INCONCLUSIVE
+            and concurrent
+            and concurrent.verdict is Verdict.INCONCLUSIVE
+        )
+
+    risk = scan.risk_level
+    expected = case["expected"]
+    expected_risk = case["expected_risk"]
+    return {
+        "id": case["id"],
+        "expected": expected,
+        "actual": actual,
+        "risk": risk,
+        "expected_risk": expected_risk,
+        "ok": actual == expected
+        and risk == expected_risk
+        and aggregation
+        and all(reports.values()),
+        "aggregation": aggregation,
+        "reports": reports,
+        "findings": list(findings_by_title),
+    }
+
+
 def run_fixture_suite(path: Path | None = None) -> dict[str, Any]:
-    """执行全部门禁；任一 false acceptance 或误报使汇总失败。"""
+    """执行全部直连与真实扫描门禁；任一 false acceptance 或误报使汇总失败。"""
     cases = [evaluate_fixture(case) for case in load_fixture_cases(path)]
+    cases.extend(_evaluate_pipeline_case(case) for case in _PIPELINE_CASES)
     failed = [case for case in cases if not case["ok"]]
     return {
         "verdict": Verdict.FAIL.value if failed else Verdict.PASS.value,

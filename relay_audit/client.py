@@ -374,6 +374,7 @@ def _parse_chat_response(
                 content = str(err)
     success = 200 <= status < 300
     usable = (bool(content.strip()) or bool(tool_calls)) and not error_field
+    incomplete = success and (not usable or finish_reason == "length")
     return ChatResult(
         "",
         model,
@@ -386,7 +387,7 @@ def _parse_chat_response(
         raw_id,
         created,
         "" if success else f"HTTP {status}",
-        verdict=Verdict.INCONCLUSIVE if success and not usable else "",
+        verdict=Verdict.INCONCLUSIVE if incomplete else "",
         request_sha256=request_sha256,
         response_sha256=hashlib.sha256(response.content).hexdigest(),
         finish_reason=finish_reason,
@@ -696,7 +697,9 @@ class ApiClient:
             ttft_ms=state.first_tok_ms,
             verdict=(
                 Verdict.INCONCLUSIVE
-                if 200 <= status < 300 and not notes and not content.strip()
+                if 200 <= status < 300
+                and not notes
+                and (not content.strip() or state.finish_reason == "length")
                 else ""
             ),
             request_sha256=request_sha256,

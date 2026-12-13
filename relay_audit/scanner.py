@@ -356,6 +356,8 @@ async def run_scan(config: ScanConfig) -> ScanResult:
                 ping,
             ) = await asyncio.gather(_list_models_task(), _ping_task())
 
+            # 保留模型列表路由头，供后续网关分析与证据包语义复核共用同一输入。
+            config.model_headers = raw_headers
             for item in raw_models:
                 if isinstance(item, dict):
                     models.append(

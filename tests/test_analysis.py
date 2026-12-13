@@ -17,7 +17,7 @@ from relay_audit.analysis import (
     model_alias_compatible,
     mojibake_score,
 )
-from relay_audit.models import ChatResult, ModelInfo, ScanConfig, ScanResult, Severity
+from relay_audit.models import ChatResult, ModelInfo, ScanConfig, ScanResult, Severity, Verdict
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +235,32 @@ def test_analyze_error_pattern_identical() -> None:
     fs = analyze_error_pattern(fails)
     assert any("大量测试返回相同错误" in f.title for f in fs)
     assert fs[0].severity == Severity.HIGH
+
+
+@pytest.mark.parametrize(
+    ("name", "status", "expected"),
+    [
+        ("t", 400, Verdict.INVALID_AUDIT),
+        ("t", 418, Verdict.FAIL),
+        ("t", 429, Verdict.INCONCLUSIVE),
+        ("拒绝-破坏性", 403, Verdict.PASS),
+    ],
+)
+def test_error_and_concurrency_aggregation_preserve_source_verdict(
+    name: str, status: int, expected: Verdict
+) -> None:
+    failed = [
+        _r(name=name, ok=False, status=status, error="same error", content="same error")
+        for _ in range(4)
+    ]
+    pattern = next(
+        item for item in analyze_error_pattern(failed) if "大量测试返回相同错误" in item.title
+    )
+    concurrent = next(
+        item for item in analyze_concurrent([_r(), failed[0]]) if item.title == "并发测试部分失败"
+    )
+    assert pattern.verdict is expected
+    assert concurrent.verdict is expected
 
 
 def test_analyze_error_pattern_sub_kinds() -> None:

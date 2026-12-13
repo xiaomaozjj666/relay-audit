@@ -49,6 +49,8 @@ from relay_audit.patterns import redact
 SNAPSHOT_VERSION = 1
 RISK_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
 _HIGH_SEVERITIES = {"high", "critical"}
+_VERDICTS = {"pass", "fail", "inconclusive", "invalid_audit"}
+_VERDICT_PRIORITY = {"pass": 0, "inconclusive": 1, "fail": 2, "invalid_audit": 3}
 
 
 # ── 快照 ──────────────────────────────────────────────────────
@@ -63,6 +65,7 @@ class Observation:
     status: int = 0
     latency_ms: int = 0
     model_ret: str = ""
+    verdict: str = ""
 
 
 def _as_int(value: Any) -> int:
@@ -79,8 +82,30 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._\u4e00-\u9fff-]+", "_", name)[:40] or "scan"
 
 
+def _observation_verdict(item: dict[str, Any]) -> str:
+    """新快照以 verdict 为真源；旧快照仅用 ok 做显式兼容迁移。"""
+    verdict = item.get("verdict")
+    if isinstance(verdict, str) and verdict in _VERDICTS:
+        return verdict
+    return "pass" if item.get("ok") is True else "fail"
+
+
+def _merge_verdict(left: str, right: str) -> str:
+    return left if _VERDICT_PRIORITY[left] >= _VERDICT_PRIORITY[right] else right
+
+
+def _finding_affects_risk(item: dict[str, Any]) -> bool:
+    """与 ScanResult 同口径：仅非 incomplete 的确定失败发现参与风险。"""
+    return (
+        item.get("category") != "incomplete"
+        and str(item.get("verdict") or "fail").lower() == "fail"
+    )
+
+
 def _risk_from_findings(findings: list[dict[str, Any]]) -> str:
-    severities = {str(item.get("severity", "")).lower() for item in findings}
+    severities = {
+        str(item.get("severity", "")).lower() for item in findings if _finding_affects_risk(item)
+    }
     if severities & _HIGH_SEVERITIES:
         return "HIGH"
     if "medium" in severities:
@@ -89,7 +114,7 @@ def _risk_from_findings(findings: list[dict[str, Any]]) -> str:
 
 
 def _merge_observations(raw: list[dict[str, Any]], label: str) -> list[Observation]:
-    """同名探针合并：任一失败即失败，延迟取最大，状态取首个非零。"""
+    """同名探针按四态优先级合并；ok 仅保留旧传输兼容语义。"""
     merged: dict[str, Observation] = {}
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
@@ -100,18 +125,30 @@ def _merge_observations(raw: list[dict[str, Any]], label: str) -> list[Observati
         raw_ok = item.get("ok")
         if not isinstance(raw_ok, bool):
             raise ValueError(f"{label} 第 {index} 条的 ok 必须是布尔值")
+        raw_verdict = item.get("verdict")
+        if raw_verdict not in (None, "") and (
+            not isinstance(raw_verdict, str) or raw_verdict not in _VERDICTS
+        ):
+            raise ValueError(f"{label} 第 {index} 条的 verdict 非法")
+        verdict = (
+            raw_verdict
+            if isinstance(raw_verdict, str) and raw_verdict
+            else ("pass" if raw_ok else "fail")
+        )
         observation = Observation(
             name=name,
             ok=raw_ok,
             status=_as_int(item.get("status")),
             latency_ms=_as_int(item.get("latency_ms")),
             model_ret=str(item.get("model_ret") or ""),
+            verdict=verdict,
         )
         existing = merged.get(name)
         if existing is None:
             merged[name] = observation
             continue
         existing.ok = existing.ok and observation.ok
+        existing.verdict = _merge_verdict(existing.verdict, observation.verdict)
         existing.latency_ms = max(existing.latency_ms, observation.latency_ms)
         if not existing.status:
             existing.status = observation.status
@@ -148,6 +185,7 @@ def snapshot_from_payload(
                     "severity": str(item.get("severity", "")).lower(),
                     "category": str(item.get("category", "")),
                     "title": redact(str(item.get("title", ""))),
+                    "verdict": str(item.get("verdict") or "fail").lower(),
                 }
             )
 
@@ -161,9 +199,15 @@ def snapshot_from_payload(
     high = _as_int(high_raw)
     medium = _as_int(summary.get("medium"))
     if high_raw is None:
-        high = sum(1 for item in findings if item["severity"] in _HIGH_SEVERITIES)
+        high = sum(
+            1
+            for item in findings
+            if _finding_affects_risk(item) and item["severity"] in _HIGH_SEVERITIES
+        )
     if summary.get("medium") is None:
-        medium = sum(1 for item in findings if item["severity"] == "medium")
+        medium = sum(
+            1 for item in findings if _finding_affects_risk(item) and item["severity"] == "medium"
+        )
 
     models = sorted({item.model_ret for item in observations if item.model_ret})
     base_url = str(payload.get("base_url", ""))
@@ -183,7 +227,7 @@ def snapshot_from_payload(
             "medium": medium,
             "findings": len(findings),
             "tests": len(observations),
-            "passed": sum(1 for item in observations if item.ok),
+            "passed": sum(1 for item in observations if item.verdict == "pass"),
         },
         "findings": findings,
         "observations": [dataclasses.asdict(item) for item in observations],
@@ -223,6 +267,9 @@ def _validate_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
         names.add(name)
         if not isinstance(item.get("ok"), bool):
             raise ValueError(f"observations 第 {index} 条的 ok 必须是布尔值")
+        verdict = item.get("verdict")
+        if verdict not in (None, "") and (not isinstance(verdict, str) or verdict not in _VERDICTS):
+            raise ValueError(f"observations 第 {index} 条的 verdict 非法")
         for field in ("status", "latency_ms"):
             value = item.get(field, 0)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -369,6 +416,7 @@ def compare_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> di
 
     regressed: list[str] = []
     improved: list[str] = []
+    reclassified: list[dict[str, str]] = []
     stable_pass = 0
     stable_fail = 0
     model_changes: list[dict[str, str]] = []
@@ -376,21 +424,27 @@ def compare_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> di
     for name in shared:
         before = base_map[name]
         after = cand_map[name]
-        if before["ok"] and not after["ok"]:
+        before_verdict = _observation_verdict(before)
+        after_verdict = _observation_verdict(after)
+        if before_verdict == "pass" and after_verdict == "fail":
             regressed.append(name)
-        elif not before["ok"] and after["ok"]:
+        elif before_verdict == "fail" and after_verdict == "pass":
             improved.append(name)
-        elif before["ok"]:
+        elif before_verdict == after_verdict == "pass":
             stable_pass += 1
-        else:
+        elif before_verdict == after_verdict == "fail":
             stable_fail += 1
+        elif before_verdict != after_verdict:
+            reclassified.append(
+                {"name": name, "baseline": before_verdict, "candidate": after_verdict}
+            )
         before_model = str(before.get("model_ret") or "")
         after_model = str(after.get("model_ret") or "")
         if before_model and after_model and before_model != after_model:
             model_changes.append({"name": name, "baseline": before_model, "candidate": after_model})
         before_latency = _as_int(before.get("latency_ms"))
         after_latency = _as_int(after.get("latency_ms"))
-        if before["ok"] and after["ok"] and before_latency > 0 and after_latency > 0:
+        if before_verdict == after_verdict == "pass" and before_latency > 0 and after_latency > 0:
             latencies.append((before_latency, after_latency))
 
     p_value = mcnemar_exact(len(regressed), len(improved))
@@ -446,7 +500,14 @@ def compare_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> di
         verdict = "regressed"
     elif significant and len(improved) > len(regressed):
         verdict = "improved"
-    elif regressed or improved or risk_regressed or risk_improved or model_drift["changed"]:
+    elif (
+        regressed
+        or improved
+        or reclassified
+        or risk_regressed
+        or risk_improved
+        or model_drift["changed"]
+    ):
         verdict = "changed"
     else:
         verdict = "stable"
@@ -456,6 +517,8 @@ def compare_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> di
         notes.append(f"{len(regressed)} 项由通过转为失败：" + "、".join(regressed[:6]))
     if improved:
         notes.append(f"{len(improved)} 项由失败转为通过：" + "、".join(improved[:6]))
+    if reclassified:
+        notes.append(f"{len(reclassified)} 项在 pass/fail 与未判定/无效间变化，未计入 McNemar。")
     if risk_regressed or risk_improved:
         notes.append(f"风险等级 {base_risk} → {cand_risk}，高危 {base_high} → {cand_high}")
     if model_drift["changed"]:
@@ -486,6 +549,7 @@ def compare_snapshots(baseline: dict[str, Any], candidate: dict[str, Any]) -> di
         "transitions": {
             "regressed": regressed,
             "improved": improved,
+            "reclassified": reclassified,
             "stable_pass": stable_pass,
             "stable_fail": stable_fail,
             "added": added,

@@ -1,5 +1,6 @@
 """Tests for relay_audit package entry points and REPORTS_DIR resolution."""
 
+import re
 import runpy
 from pathlib import Path
 
@@ -23,6 +24,19 @@ def test_version_exported() -> None:
     with open(pyproject, "rb") as f:
         assert tomllib.load(f)["project"]["version"] == __version__
     assert "__version__" in relay_audit.__all__
+
+
+def test_release_is_gated_by_tests_and_pins_actions() -> None:
+    workflow = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
+    text = workflow.read_text(encoding="utf-8")
+    actions = re.findall(r"\buses:\s*([^\s#]+)", text)
+    assert len(actions) == 8
+    assert all(
+        re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}", action) for action in actions
+    )
+    assert re.search(r"(?m)^  build:\n    needs: test$", text)
+    assert "python -m pytest --cov=relay_audit" in text
+    assert "relay-audit --adversarial" in text
 
 
 def test_reports_dir_env_override(monkeypatch, tmp_path) -> None:

@@ -46,11 +46,11 @@ def _load_key_from_file() -> str:
 def _save_key_to_file(key: str) -> None:
     kf = _key_path()
     if sys.platform == "win32":
-        # 先写入临时文件 → icacls 收紧权限 → 原子替换为最终文件，
-        # 避免最终文件存在"明文 + 宽松权限"的窗口期
+        # 先创建空临时文件并收紧 ACL，成功后才写入明文；icacls 失败时
+        # 磁盘上不会留下宽松权限的明文，也不会替换已有的有效密钥文件。
         kf_tmp = kf + ".tmp"
-        with open(kf_tmp, "w", encoding="utf-8") as f:
-            f.write(key)
+        with open(kf_tmp, "w", encoding="utf-8"):
+            pass
         try:
             # getpass.getuser() 走环境变量回退链（USERNAME 等），
             # 无控制台进程（计划任务/服务）下比 os.getlogin() 健壮
@@ -60,11 +60,16 @@ def _save_key_to_file(key: str) -> None:
                 capture_output=True,
                 check=False,
             )
-            # icacls 失败静默降级会留下宽松权限的密钥文件，退出码非 0 时显式告警
             if proc.returncode != 0:
-                print("  [!] 无法设置密钥文件权限", file=sys.stderr)
-        except Exception:
-            print("  [!] 无法设置密钥文件权限", file=sys.stderr)
+                raise OSError(f"icacls 退出码 {proc.returncode}")
+        except Exception as exc:
+            try:
+                os.remove(kf_tmp)
+            except OSError:
+                pass
+            raise OSError("无法设置密钥文件权限，已拒绝保存 API Key") from exc
+        with open(kf_tmp, "w", encoding="utf-8") as f:
+            f.write(key)
         os.replace(kf_tmp, kf)
     else:
         fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -672,7 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
     ap.add_argument("--output", help="报告输出路径")
     ap.add_argument("--bundle", help="导出可复核审计证据包（单 JSON）")
-    ap.add_argument("--verify-bundle", metavar="PATH", help="复核证据包哈希链与整体清单")
+    ap.add_argument("--verify-bundle", metavar="PATH", help="复核证据包哈希链、四态语义与整体清单")
     ap.add_argument("--check-html", metavar="PATH", help="离线自检导出的独立 HTML 报告")
     ap.add_argument(
         "--strict",
@@ -856,7 +861,11 @@ def main(argv: list[str] | None = None) -> int:
         # 仅用环境变量 + --save-key 的合法用法会静默无效。
         key_to_save = args.key or os.environ.get(args.api_key_env or "RELAY_API_KEY", "")
         if key_to_save:
-            _save_key_to_file(key_to_save)
+            try:
+                _save_key_to_file(key_to_save)
+            except OSError as exc:
+                print(f"  [x] {exc}", file=sys.stderr)
+                return 14
         else:
             print(
                 "  [!] --save-key 未找到可保存的 Key：请用 --key 提供或先设置环境变量",

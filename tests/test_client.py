@@ -82,7 +82,9 @@ def test_parse_finish_reason_and_inconclusive_2xx() -> None:
         json={"choices": [{"message": {"content": "ok"}, "finish_reason": "length"}]},
     )
     r = _parse_chat_response("m", 200, completed, 0.1)
-    assert r.verdict is Verdict.PASS
+    assert r.ok
+    assert r.verdict is Verdict.INCONCLUSIVE
+    assert not r.passed
     assert r.finish_reason == "length"
 
     # 2xx 但没有可复核的内容，不能当作通过
@@ -328,6 +330,24 @@ def test_chat_stream_success() -> None:
     assert len(r.request_sha256) == 64
     assert r.request_chars > 0
     assert r.response_sha256 == hashlib.sha256(body).hexdigest()
+
+
+def test_chat_stream_finish_reason_length_is_inconclusive() -> None:
+    body = (
+        b'data: {"choices":[{"delta":{"content":"partial"},'
+        b'"finish_reason":"length"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    def handler(request):
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    result = _run(_mk_client(handler).chat_stream("m", [{"role": "user", "content": "hi"}]))
+    assert result.ok
+    assert result.content == "partial"
+    assert result.finish_reason == "length"
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert not result.passed
 
 
 def test_chat_stream_ttft() -> None:

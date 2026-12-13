@@ -218,6 +218,18 @@ def analyze_model_swap(requested_model: str, models: list[ModelInfo]) -> list[Fi
     return fs
 
 
+def _aggregate_error_verdict(results: list[ChatResult]) -> Verdict:
+    """错误聚合沿用四态优先级，不能把未判定或预期拒答升级为确定失败。"""
+    states = {result.verdict for result in results}
+    if Verdict.INVALID_AUDIT in states:
+        return Verdict.INVALID_AUDIT
+    if Verdict.FAIL in states:
+        return Verdict.FAIL
+    if Verdict.INCONCLUSIVE in states:
+        return Verdict.INCONCLUSIVE
+    return Verdict.PASS
+
+
 def analyze_error_pattern(results: list[ChatResult]) -> list[Finding]:
     """分析测试结果中的错误模式 — 检测中转站批量失败"""
     fs: list[Finding] = []
@@ -238,12 +250,7 @@ def analyze_error_pattern(results: list[ChatResult]) -> list[Finding]:
         most_common = max(error_msgs.items(), key=lambda x: x[1])
         if most_common[1] >= len(failed) * 0.8 and most_common[1] >= 3:
             err_sample = most_common[0][:150]
-            if all(r.verdict is Verdict.INVALID_AUDIT for r in failed):
-                error_verdict = Verdict.INVALID_AUDIT
-            elif all(r.verdict is Verdict.INCONCLUSIVE for r in failed):
-                error_verdict = Verdict.INCONCLUSIVE
-            else:
-                error_verdict = Verdict.FAIL
+            error_verdict = _aggregate_error_verdict(failed)
             fs.append(
                 Finding(
                     Severity.HIGH,
@@ -263,6 +270,7 @@ def analyze_error_pattern(results: list[ChatResult]) -> list[Finding]:
                         "错误涉及函数/工具调用",
                         "中转站或目标模型可能不支持 tool calling 功能",
                         "quality",
+                        verdict=error_verdict,
                     )
                 )
             if "model" in err_lower and "not" in err_lower:
@@ -272,6 +280,7 @@ def analyze_error_pattern(results: list[ChatResult]) -> list[Finding]:
                         "模型不存在错误",
                         '中转站返回"模型不存在"，请求的模型名可能不对或未开通',
                         "identity",
+                        verdict=error_verdict,
                     )
                 )
             if "rate" in err_lower or "limit" in err_lower or "quota" in err_lower:
@@ -281,6 +290,7 @@ def analyze_error_pattern(results: list[ChatResult]) -> list[Finding]:
                         "触发速率限制或配额不足",
                         "中转站返回限流/配额错误",
                         "performance",
+                        verdict=error_verdict,
                     )
                 )
     return fs
@@ -553,6 +563,7 @@ def _analyze_stream_metrics(result: ChatResult) -> list[Finding]:
                 f"p99={itl_p99_ms:.1f}ms, max={itl_max_ms:.1f}ms (samples={itl_samples})",
                 "performance",
                 "流式输出期间出现明显停顿，可能存在上游限流、重试或网络抖动",
+                verdict=Verdict.PASS,
             )
         )
 
@@ -863,6 +874,7 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
                         f"请求={result.model_req}, 返回={result.model_ret}",
                         "identity",
                         "返回的是带日期/版本或供应商前缀的别名，属常见兼容行为",
+                        verdict=Verdict.PASS,
                     )
                 )
             else:
@@ -1029,6 +1041,10 @@ def analyze_chat(result: ChatResult, kind: str = "quality") -> list[Finding]:
                     "模型声称知道未来事件，可能是伪造身份",
                 )
             )
+    # Finding 与单项结果共享同一判定真源：任何确定异常都必须回写，
+    # 避免总体 fail 而单项 verdict/通过率仍显示 pass。
+    if any(finding.verdict is Verdict.FAIL for finding in fs):
+        result.verdict = Verdict.FAIL
     return fs
 
 
@@ -1094,6 +1110,7 @@ def analyze_stability(contents: list[str], lats: list[int]) -> list[Finding]:
             _latency_stats_detail(lats),
             "performance",
             "",
+            verdict=Verdict.PASS,
         )
     )
     return fs
@@ -1113,6 +1130,7 @@ def analyze_concurrent(results: list[ChatResult]) -> list[Finding]:
                 f"{len(fail)}/{len(results)} 请求失败",
                 "performance",
                 "并发请求下部分失败",
+                verdict=_aggregate_error_verdict(fail),
             )
         )
     if ok:
@@ -1128,6 +1146,7 @@ def analyze_concurrent(results: list[ChatResult]) -> list[Finding]:
                 f"spread={max_lat - min_lat}ms",
                 "performance",
                 "",
+                verdict=Verdict.PASS,
             )
         )
         if max_lat > avg_lat * 3:

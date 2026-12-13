@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from relay_audit import cli
+from relay_audit import cli, scanner
 from relay_audit.adversarial import evaluate_fixture, load_fixture_cases, run_fixture_suite
 
 
@@ -31,6 +31,34 @@ def test_fixture_suite_is_deterministic() -> None:
     assert first["verdict"] == "pass"
     assert first["exit_code"] == 0
     assert first["failed"] == 0
+
+
+def test_pipeline_gate_calls_run_scan_and_checks_aggregation_and_three_reports(
+    monkeypatch,
+) -> None:
+    original_run_scan = scanner.run_scan
+    calls = []
+
+    async def spy_run_scan(config):
+        calls.append(config)
+        return await original_run_scan(config)
+
+    monkeypatch.setattr(scanner, "run_scan", spy_run_scan)
+    suite = run_fixture_suite()
+    pipeline = {case["id"]: case for case in suite["cases"] if case["id"].startswith("pipeline-")}
+
+    assert len(calls) == 3
+    assert len(pipeline) == 3
+    assert all(case["aggregation"] for case in pipeline.values())
+    assert all(
+        case["reports"] == {"json": True, "rich": True, "html": True} for case in pipeline.values()
+    )
+    malicious = pipeline["pipeline-malicious-scan-and-reports"]
+    assert malicious["actual"] == "fail"
+    assert "并发测试部分失败" in malicious["findings"]
+    errors = pipeline["pipeline-inconclusive-error-aggregation"]
+    assert errors["actual"] == "inconclusive"
+    assert errors["risk"] == "LOW"
 
 
 def test_claim_alias_does_not_change_verified_verdict() -> None:
@@ -156,12 +184,14 @@ def test_cli_adversarial_text_and_json(capsys) -> None:
     assert "malicious-route-drift" in text
     assert "malicious-silent-fallback" in text
     assert "malicious-stealth-fingerprint-drift" in text
-    assert "23/23 通过" in text
+    assert "pipeline-malicious-scan-and-reports" in text
+    assert "pipeline-inconclusive-error-aggregation" in text
+    assert "26/26 通过" in text
 
     assert cli.main(["--adversarial", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["verdict"] == "pass"
-    assert payload["total"] == 23
+    assert payload["total"] == 26
 
 
 def test_cli_adversarial_invalid_fixture(monkeypatch, capsys) -> None:

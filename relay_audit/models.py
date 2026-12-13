@@ -31,6 +31,17 @@ def _coerce_verdict(value: Verdict | str) -> Verdict:
     return value if isinstance(value, Verdict) else Verdict(value)
 
 
+def _redact_remote(value: Any) -> Any:
+    """递归脱敏远端 JSON；容器键和值同样不可信。"""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_remote(item) for item in value]
+    if isinstance(value, dict):
+        return {redact(str(key)): _redact_remote(item) for key, item in value.items()}
+    return value
+
+
 class Severity(Enum):
     """发现严重等级"""
 
@@ -279,23 +290,26 @@ class ScanResult:
         return len(self.incomplete_findings)
 
     @property
+    def _risk_findings(self) -> list[Finding]:
+        """只有确定失败的发现参与风险；未判定、无效审计和观察项均排除。"""
+        return [
+            f
+            for f in self.findings
+            if f.category != EVIDENCE_CATEGORY and f.verdict is Verdict.FAIL
+        ]
+
+    @property
     def high_count(self) -> int:
-        return sum(
-            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank >= 3
-        )
+        return sum(1 for f in self._risk_findings if f.severity.rank >= 3)
 
     @property
     def med_count(self) -> int:
-        return sum(
-            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank == 2
-        )
+        return sum(1 for f in self._risk_findings if f.severity.rank == 2)
 
     @property
     def low_count(self) -> int:
         # 未完成/证据不足不按低危处理，避免在评分和高/中/低统计里稀释口径。
-        return sum(
-            1 for f in self.findings if f.category != EVIDENCE_CATEGORY and f.severity.rank <= 1
-        )
+        return sum(1 for f in self._risk_findings if f.severity.rank <= 1)
 
     @property
     def risk_level(self) -> str:
@@ -319,10 +333,7 @@ class ScanResult:
         if Verdict.INVALID_AUDIT in states or Verdict.INVALID_AUDIT in finding_states:
             return Verdict.INVALID_AUDIT
         failed_probe = any(r.verdict is Verdict.FAIL for r in self.results)
-        failed_finding = any(
-            f.verdict is Verdict.FAIL and f.severity.rank >= Severity.HIGH.rank
-            for f in self.findings
-        )
+        failed_finding = any(f.verdict is Verdict.FAIL for f in self.findings)
         if failed_probe or failed_finding:
             return Verdict.FAIL
         if not self.results or Verdict.INCONCLUSIVE in states:
@@ -391,16 +402,19 @@ class ScanResult:
                     "ttft_ms": r.ttft_ms or None,
                     "stream_metrics": dict(r.stream_metrics) if r.stream_metrics else None,
                     "model_req": r.model_req,
-                    "model_ret": r.model_ret or None,  # 兼容字段，等价于 claim.model
+                    "model_ret": redact(r.model_ret) or None,  # 兼容字段，等价于 claim.model
                     "system_fingerprint": redact(r.system_fingerprint)
                     if r.system_fingerprint
                     else None,
                     "response_headers": (
-                        {k: redact(str(v))[:200] for k, v in r.response_headers.items()}
+                        {
+                            redact(str(k)): redact(str(v))[:200]
+                            for k, v in r.response_headers.items()
+                        }
                         if r.response_headers
                         else None
                     ),
-                    "claim": r.claim,
+                    "claim": _redact_remote(r.claim),
                     "verified": r.verified,
                     "tokens_per_second": round(r.tokens_per_second, 1),
                     "streaming": r.streaming,

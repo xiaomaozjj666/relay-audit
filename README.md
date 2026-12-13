@@ -213,7 +213,7 @@ relay-audit --base-url http://127.0.0.1:8931 --stream
 | `--json` | 输出 JSON 格式结果 | `false` |
 | `--output` | 报告输出路径 | 自动生成 |
 | `--bundle` | 导出带哈希链的单 JSON 证据包 | - |
-| `--verify-bundle` | 复核证据包配置指纹、哈希链与 manifest | - |
+| `--verify-bundle` | 复核证据包配置指纹、哈希链、四态语义与 manifest | - |
 | `--no-html` | 不生成 HTML 报告 | `false` |
 | `--skip-safety` | 跳过安全测试 | `false` |
 | `--config` | JSON 配置文件路径 | - |
